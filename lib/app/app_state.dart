@@ -3,13 +3,56 @@ import 'package:material_ui/material_ui.dart';
 import '../core/constants/pakistan_cities.dart';
 import '../shared/models/home_care_models.dart';
 
+class PayoutHistoryEntry {
+  const PayoutHistoryEntry({
+    required this.id,
+    required this.period,
+    required this.amount,
+    required this.visits,
+    required this.status,
+  });
+
+  final String id;
+  final String period;
+  final String amount;
+  final String visits;
+  final String status;
+}
+
 class HomeCareState extends ChangeNotifier {
   HomeCareState() {
     _doctors = _seedDoctors();
     _appointments = _seedAppointments();
     _notifications = [
-      'Dr. Ahmed Raza approved your appointment request at Shaukat Khanum Clinic. Tap Pay Now to confirm.',
+      'Dr. Ahmed Raza approved your appointment request at Doctors Hospital & Medical Centre. Tap Pay Now to confirm.',
       'Reminder emails will be sent to your registered email address 24 hours before confirmed visits.',
+    ];
+    _doctorNotifications = [
+      'New cardiology request from Ayesha Tariq at Doctors Hospital & Medical Centre.',
+      'Weekly payout of PKR 5,700 was transferred to HBL •••• 4821.',
+    ];
+    _payoutHistory = const [
+      PayoutHistoryEntry(
+        id: 'pay_003',
+        period: 'Mon, Dec 14 · Weekly Batch',
+        amount: 'PKR 5,700',
+        visits: '2 completed visits (after 5% fee)',
+        status: 'Paid',
+      ),
+      PayoutHistoryEntry(
+        id: 'pay_002',
+        period: 'Mon, Dec 07 · Weekly Batch',
+        amount: 'PKR 8,550',
+        visits: '3 completed visits (after 5% fee)',
+        status: 'Paid',
+      ),
+      PayoutHistoryEntry(
+        id: 'pay_001',
+        period: 'Mon, Nov 30 · Weekly Batch',
+        amount: 'PKR 6,175',
+        visits: '2 completed visits (after 5% fee)',
+        status: 'Paid',
+      ),
     ];
   }
 
@@ -20,7 +63,19 @@ class HomeCareState extends ChangeNotifier {
   late List<DoctorProfile> _doctors;
   late List<Appointment> _appointments;
   late List<String> _notifications;
+  late List<String> _doctorNotifications;
+  late List<PayoutHistoryEntry> _payoutHistory;
   final Set<String> _savedDoctorIds = {'doc_001'};
+
+  // Doctor notification preferences (demo state)
+  bool _doctorBookingAlerts = true;
+  bool _doctorPayoutAlerts = true;
+  bool _doctorEmailSummary = true;
+
+  // Doctor payout bank account (demo state)
+  String _bankName = 'HBL (Habib Bank Limited)';
+  String _accountTitle = 'Dr. Ahmed Raza';
+  String _ibanFull = 'PK36HABB0012345678904821';
 
   PatientProfile? get currentPatient => _currentPatient;
   DoctorProfile? get currentDoctor => _currentDoctor;
@@ -29,7 +84,27 @@ class HomeCareState extends ChangeNotifier {
   List<DoctorProfile> get doctors => List.unmodifiable(_doctors);
   List<Appointment> get appointments => List.unmodifiable(_appointments);
   List<String> get notifications => List.unmodifiable(_notifications);
+  List<String> get doctorNotifications =>
+      List.unmodifiable(_doctorNotifications);
+  List<PayoutHistoryEntry> get doctorPayoutHistory =>
+      List.unmodifiable(_payoutHistory);
   Set<String> get savedDoctorIds => Set.unmodifiable(_savedDoctorIds);
+
+  bool get doctorBookingAlerts => _doctorBookingAlerts;
+  bool get doctorPayoutAlerts => _doctorPayoutAlerts;
+  bool get doctorEmailSummary => _doctorEmailSummary;
+
+  String get doctorBankName => _bankName;
+  String get doctorAccountTitle => _accountTitle;
+  String get doctorIbanFull => _ibanFull;
+  String get doctorMaskedBankAccount {
+    final cleaned = _ibanFull.replaceAll(RegExp(r'\s+'), '');
+    final last4 = cleaned.length >= 4
+        ? cleaned.substring(cleaned.length - 4)
+        : cleaned;
+    final shortBank = _bankName.split(' ').first;
+    return '$shortBank •••• $last4';
+  }
 
   bool isDoctorSaved(String doctorId) => _savedDoctorIds.contains(doctorId);
 
@@ -42,6 +117,28 @@ class HomeCareState extends ChangeNotifier {
 
   List<DoctorProfile> get savedDoctors =>
       _doctors.where((d) => _savedDoctorIds.contains(d.id)).toList();
+
+  String patientNameFor(String patientId) {
+    if (_currentPatient != null && _currentPatient!.id == patientId) {
+      return _currentPatient!.name;
+    }
+    switch (patientId) {
+      case 'pat_001':
+        return _currentPatient?.name ?? 'Ali Khan';
+      case 'pat_002':
+        return 'Ayesha Tariq';
+      case 'pat_003':
+        return 'Hamza Siddiqui';
+      case 'pat_004':
+        return 'Zainab Farooq';
+      default:
+        return 'Patient';
+    }
+  }
+
+  List<Appointment> appointmentsForDoctor(String doctorId) {
+    return _appointments.where((a) => a.doctorId == doctorId).toList();
+  }
 
   // ---- Patient Auth & Profile ----
 
@@ -80,15 +177,131 @@ class HomeCareState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---- Doctor Auth & Profile ----
+  // ---- Doctor Auth, Profile, Schedule & Bank ----
 
   void signInDoctor(DoctorProfile doctor) {
     _currentDoctor = doctor;
+    _accountTitle = doctor.name;
     notifyListeners();
   }
 
   void updateDoctorProfile(DoctorProfile updated) {
     _currentDoctor = updated;
+    final idx = _doctors.indexWhere((d) => d.id == updated.id);
+    if (idx != -1) {
+      _doctors = [
+        for (int i = 0; i < _doctors.length; i++)
+          if (i == idx) updated else _doctors[i],
+      ];
+    } else if (updated.verificationStatus == VerificationStatus.approved) {
+      _doctors = [updated, ..._doctors];
+    }
+    notifyListeners();
+  }
+
+  void addClinicForCurrentDoctor(HospitalClinic clinic) {
+    final current = _currentDoctor ?? _doctors.first;
+    final updatedClinics = [...current.clinics, clinic];
+    _saveUpdatedClinics(current, updatedClinics);
+  }
+
+  void updateClinicForCurrentDoctor(HospitalClinic updatedClinic) {
+    final current = _currentDoctor ?? _doctors.first;
+    final updatedClinics = current.clinics
+        .map((c) => c.id == updatedClinic.id ? updatedClinic : c)
+        .toList();
+    _saveUpdatedClinics(current, updatedClinics);
+  }
+
+  void removeClinicForCurrentDoctor(String clinicId) {
+    final current = _currentDoctor ?? _doctors.first;
+    final updatedClinics =
+    current.clinics.where((c) => c.id != clinicId).toList();
+    _saveUpdatedClinics(current, updatedClinics);
+  }
+
+  void toggleClinicActiveForCurrentDoctor(String clinicId) {
+    final current = _currentDoctor ?? _doctors.first;
+    final updatedClinics = current.clinics.map((c) {
+      if (c.id != clinicId) return c;
+      return HospitalClinic(
+        id: c.id,
+        name: c.name,
+        address: c.address,
+        city: c.city,
+        feePkr: c.feePkr,
+        daysLabel: c.daysLabel,
+        hoursLabel: c.hoursLabel,
+        slotsPkt: c.slotsPkt,
+        closedWeekday: c.closedWeekday,
+        isActive: !c.isActive,
+      );
+    }).toList();
+    _saveUpdatedClinics(current, updatedClinics);
+  }
+
+  void _saveUpdatedClinics(
+      DoctorProfile current,
+      List<HospitalClinic> clinics,
+      ) {
+    final activeClinics = clinics.where((c) => c.isActive).toList();
+    final lowestFee = activeClinics.isNotEmpty
+        ? activeClinics
+        .map((c) => c.feePkr)
+        .reduce((a, b) => a < b ? a : b)
+        : (clinics.isNotEmpty ? clinics.first.feePkr : current.baseFeePkr);
+
+    final nextSlotLabel = activeClinics.isNotEmpty &&
+        activeClinics.first.slotsPkt.isNotEmpty
+        ? 'Today · ${activeClinics.first.slotsPkt.first} PKT'
+        : 'No active slots';
+
+    updateDoctorProfile(
+      DoctorProfile(
+        id: current.id,
+        name: current.name,
+        email: current.email,
+        phone: current.phone,
+        pmdcNumber: current.pmdcNumber,
+        specialty: current.specialty,
+        title: current.title,
+        qualification: current.qualification,
+        experienceYears: current.experienceYears,
+        rating: current.rating,
+        reviewCount: current.reviewCount,
+        city: current.city,
+        baseFeePkr: lowestFee,
+        availabilityLabel: nextSlotLabel,
+        photoUrl: current.photoUrl,
+        verificationStatus: current.verificationStatus,
+        rejectionReason: current.rejectionReason,
+        registrationFeePaid: current.registrationFeePaid,
+        registrationFeeRefunded: current.registrationFeeRefunded,
+        acceptingBookings: current.acceptingBookings,
+        clinics: clinics,
+      ),
+    );
+  }
+
+  void updateDoctorNotificationPrefs({
+    bool? bookingAlerts,
+    bool? payoutAlerts,
+    bool? emailSummary,
+  }) {
+    if (bookingAlerts != null) _doctorBookingAlerts = bookingAlerts;
+    if (payoutAlerts != null) _doctorPayoutAlerts = payoutAlerts;
+    if (emailSummary != null) _doctorEmailSummary = emailSummary;
+    notifyListeners();
+  }
+
+  void updateDoctorBankAccount({
+    required String bankName,
+    required String accountTitle,
+    required String iban,
+  }) {
+    _bankName = bankName.trim();
+    _accountTitle = accountTitle.trim();
+    _ibanFull = iban.trim().toUpperCase();
     notifyListeners();
   }
 
@@ -138,6 +351,10 @@ class HomeCareState extends ChangeNotifier {
       'Appointment request sent to ${doctor.name} (${clinic.name}). Payment is not required until approved.',
       ..._notifications,
     ];
+    _doctorNotifications = [
+      'New request from ${patientNameFor(appointment.patientId)} at ${clinic.name} ($dateIso · $timeSlotPkt PKT).',
+      ..._doctorNotifications,
+    ];
     notifyListeners();
     return appointment;
   }
@@ -186,7 +403,11 @@ class HomeCareState extends ChangeNotifier {
   void completeAppointment(String appointmentId) {
     _appointments = _appointments.map((apt) {
       if (apt.id != appointmentId) return apt;
-      return _copyAppointment(apt, status: AppointmentStatus.completed);
+      return _copyAppointment(
+        apt,
+        status: AppointmentStatus.completed,
+        paid: true,
+      );
     }).toList();
     notifyListeners();
   }
@@ -199,11 +420,12 @@ class HomeCareState extends ChangeNotifier {
     notifyListeners();
   }
 
-  PayoutSummary get doctorPayoutSummary {
+  PayoutSummary payoutSummaryForDoctor(String doctorId) {
+    final docAppointments = appointmentsForDoctor(doctorId);
     int gross = 0;
     double refunds = 0;
 
-    for (final apt in _appointments) {
+    for (final apt in docAppointments) {
       if (apt.paid &&
           (apt.status == AppointmentStatus.confirmed ||
               apt.status == AppointmentStatus.completed ||
@@ -224,9 +446,12 @@ class HomeCareState extends ChangeNotifier {
       platformCommissionPkr: commission,
       refundAdjustmentsPkr: refunds,
       netPayoutPkr: net,
-      maskedBankAccount: 'HBL •••• 4821',
+      maskedBankAccount: doctorMaskedBankAccount,
     );
   }
+
+  PayoutSummary get doctorPayoutSummary =>
+      payoutSummaryForDoctor(_currentDoctor?.id ?? _doctors.first.id);
 
   Appointment _copyAppointment(
       Appointment source, {
@@ -283,7 +508,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_001a',
             name: 'Doctors Hospital & Medical Centre',
-            address: '152-G/1 Canal Bank, Johar Town, Lahore',
+            address: '152-G/1 Canal Bank, Johar Town',
             city: 'Lahore',
             feePkr: 3000,
             daysLabel: 'Mon–Sat',
@@ -294,7 +519,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_001b',
             name: 'Hameed Latif Hospital',
-            address: '14 Abu Bakar Block, New Garden Town, Lahore',
+            address: '14 Abu Bakar Block, New Garden Town',
             city: 'Lahore',
             feePkr: 3500,
             daysLabel: 'Mon–Fri',
@@ -325,7 +550,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_002a',
             name: 'Evercare Hospital Lahore',
-            address: 'D1 Commercial, Nespak Society, Lahore',
+            address: 'D1 Commercial, Nespak Society',
             city: 'Lahore',
             feePkr: 2500,
             daysLabel: 'Mon–Sat',
@@ -336,7 +561,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_002b',
             name: 'DHA Medical Centre',
-            address: 'Phase 5 Commercial, DHA, Lahore',
+            address: 'Phase 5 Commercial, DHA',
             city: 'Lahore',
             feePkr: 3000,
             daysLabel: 'Tue–Sat',
@@ -367,7 +592,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_003a',
             name: 'South City Hospital',
-            address: 'St-1 Shahrah-e-Firdousi, Clifton, Karachi',
+            address: 'St-1 Shahrah-e-Firdousi, Clifton',
             city: 'Karachi',
             feePkr: 3500,
             daysLabel: 'Mon–Sat',
@@ -378,7 +603,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_003b',
             name: 'Ziauddin Hospital Clifton',
-            address: '4/B Shahrah-e-Ghalib, Block 6 Clifton, Karachi',
+            address: '4/B Shahrah-e-Ghalib, Block 6 Clifton',
             city: 'Karachi',
             feePkr: 4000,
             daysLabel: 'Mon–Thu',
@@ -409,7 +634,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_004a',
             name: 'Maroof International Hospital',
-            address: '10th Avenue, F-10 Markaz, Islamabad',
+            address: '10th Avenue, F-10 Markaz',
             city: 'Islamabad',
             feePkr: 2200,
             daysLabel: 'Mon–Sat',
@@ -420,7 +645,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_004b',
             name: 'Shifa Clinic F-7',
-            address: 'Jinnah Super Market, F-7, Islamabad',
+            address: 'Jinnah Super Market, F-7',
             city: 'Islamabad',
             feePkr: 2700,
             daysLabel: 'Mon–Fri',
@@ -451,7 +676,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_005a',
             name: 'Sargodha Dental & Implant Centre',
-            address: 'University Road, Satellite Town, Sargodha',
+            address: 'University Road, Satellite Town',
             city: 'Sargodha',
             feePkr: 1500,
             daysLabel: 'Mon–Sat',
@@ -462,7 +687,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_005b',
             name: 'Cantonment Medical Complex',
-            address: 'Club Road, Cantonment, Sargodha',
+            address: 'Club Road, Cantonment',
             city: 'Sargodha',
             feePkr: 2000,
             daysLabel: 'Mon–Fri',
@@ -493,7 +718,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_006a',
             name: 'Bahria International Clinic',
-            address: 'Civic Center, Phase 4, Bahria Town, Rawalpindi',
+            address: 'Civic Center, Phase 4, Bahria Town',
             city: 'Rawalpindi',
             feePkr: 1800,
             daysLabel: 'Mon–Sat',
@@ -504,7 +729,7 @@ class HomeCareState extends ChangeNotifier {
           HospitalClinic(
             id: 'cl_006b',
             name: 'Saddar Health Care Hospital',
-            address: 'Bank Road, Saddar, Rawalpindi',
+            address: 'Bank Road, Saddar',
             city: 'Rawalpindi',
             feePkr: 2200,
             daysLabel: 'Mon–Fri',
@@ -521,6 +746,27 @@ class HomeCareState extends ChangeNotifier {
     final now = DateTime.now();
 
     return [
+      // Dr. Ahmed Raza's Cardiology appointments
+      Appointment(
+        id: 'apt_100',
+        patientId: 'pat_002',
+        doctorId: 'doc_001',
+        doctorName: 'Dr. Ahmed Raza',
+        doctorTitle: 'Senior Consultant Cardiologist',
+        doctorQualification: 'MBBS, FCPS (Cardiology)',
+        clinicId: 'cl_001b',
+        hospitalName: 'Hameed Latif Hospital',
+        address: '14 Abu Bakar Block, New Garden Town',
+        city: 'Lahore',
+        requestedAtPkt: now.subtract(const Duration(hours: 2)),
+        expiresAtPkt: now.add(const Duration(hours: 22)),
+        dateIso: _formatDateIso(now.add(const Duration(days: 1))),
+        timeSlotPkt: '6:00 PM',
+        feePkr: 3500,
+        visitReason: 'Mild chest tightness & cholesterol review',
+        status: AppointmentStatus.requested,
+        paid: false,
+      ),
       Appointment(
         id: 'apt_101',
         patientId: 'pat_001',
@@ -530,7 +776,7 @@ class HomeCareState extends ChangeNotifier {
         doctorQualification: 'MBBS, FCPS (Cardiology)',
         clinicId: 'cl_001a',
         hospitalName: 'Doctors Hospital & Medical Centre',
-        address: '152-G/1 Canal Bank, Johar Town, Lahore',
+        address: '152-G/1 Canal Bank, Johar Town',
         city: 'Lahore',
         requestedAtPkt: now.subtract(const Duration(hours: 3)),
         expiresAtPkt: now.add(const Duration(hours: 21)),
@@ -542,6 +788,47 @@ class HomeCareState extends ChangeNotifier {
         paid: false,
       ),
       Appointment(
+        id: 'apt_104',
+        patientId: 'pat_003',
+        doctorId: 'doc_001',
+        doctorName: 'Dr. Ahmed Raza',
+        doctorTitle: 'Senior Consultant Cardiologist',
+        doctorQualification: 'MBBS, FCPS (Cardiology)',
+        clinicId: 'cl_001a',
+        hospitalName: 'Doctors Hospital & Medical Centre',
+        address: '152-G/1 Canal Bank, Johar Town',
+        city: 'Lahore',
+        requestedAtPkt: now.subtract(const Duration(days: 1)),
+        expiresAtPkt: now,
+        dateIso: _formatDateIso(now),
+        timeSlotPkt: '12:30 PM',
+        feePkr: 3000,
+        visitReason: 'Post-angiography 3-month cardiac checkup',
+        status: AppointmentStatus.confirmed,
+        paid: true,
+      ),
+      Appointment(
+        id: 'apt_105',
+        patientId: 'pat_004',
+        doctorId: 'doc_001',
+        doctorName: 'Dr. Ahmed Raza',
+        doctorTitle: 'Senior Consultant Cardiologist',
+        doctorQualification: 'MBBS, FCPS (Cardiology)',
+        clinicId: 'cl_001b',
+        hospitalName: 'Hameed Latif Hospital',
+        address: '14 Abu Bakar Block, New Garden Town',
+        city: 'Lahore',
+        requestedAtPkt: now.subtract(const Duration(days: 5)),
+        expiresAtPkt: now.subtract(const Duration(days: 4)),
+        dateIso: _formatDateIso(now.subtract(const Duration(days: 3))),
+        timeSlotPkt: '5:00 PM',
+        feePkr: 3500,
+        visitReason: 'Echocardiogram report consultation',
+        status: AppointmentStatus.completed,
+        paid: true,
+      ),
+      // Other doctors' appointments (for Patient Portal variety)
+      Appointment(
         id: 'apt_102',
         patientId: 'pat_001',
         doctorId: 'doc_002',
@@ -550,7 +837,7 @@ class HomeCareState extends ChangeNotifier {
         doctorQualification: 'MBBS, FCPS (Dermatology)',
         clinicId: 'cl_002b',
         hospitalName: 'DHA Medical Centre',
-        address: 'Phase 5 Commercial, DHA, Lahore',
+        address: 'Phase 5 Commercial, DHA',
         city: 'Lahore',
         requestedAtPkt: now.subtract(const Duration(hours: 1)),
         expiresAtPkt: now.add(const Duration(hours: 23)),
@@ -570,7 +857,7 @@ class HomeCareState extends ChangeNotifier {
         doctorQualification: 'MBBS, FCPS (Medicine)',
         clinicId: 'cl_006a',
         hospitalName: 'Bahria International Clinic',
-        address: 'Civic Center, Phase 4, Bahria Town, Rawalpindi',
+        address: 'Civic Center, Phase 4, Bahria Town',
         city: 'Rawalpindi',
         requestedAtPkt: now.subtract(const Duration(days: 6)),
         expiresAtPkt: now.subtract(const Duration(days: 5)),
