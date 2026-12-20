@@ -1,26 +1,21 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/pakistan_cities.dart';
+import '../core/network/api_client.dart';
+import '../core/network/home_care_api.dart';
 import '../shared/models/home_care_models.dart';
 
-class PayoutHistoryEntry {
-  const PayoutHistoryEntry({
-    required this.id,
-    required this.period,
-    required this.amount,
-    required this.visits,
-    required this.status,
-  });
-
-  final String id;
-  final String period;
-  final String amount;
-  final String visits;
-  final String status;
-}
+export '../core/network/api_client.dart' show ApiException;
+export '../core/network/home_care_api.dart'
+    show PatientOtpResult, PayoutHistoryEntry, VerificationStatusData;
 
 class HomeCareState extends ChangeNotifier {
-  HomeCareState() {
+  HomeCareState({ApiClient? apiClient})
+      : _apiClient = apiClient ?? ApiClient() {
+    _api = HomeCareApi(_apiClient);
     _doctors = _seedDoctors();
     _appointments = _seedAppointments();
     _notifications = [
@@ -54,7 +49,18 @@ class HomeCareState extends ChangeNotifier {
         status: 'Paid',
       ),
     ];
+
+    unawaited(bootstrap());
   }
+
+  static const String _tokenPrefKey = 'homecare_jwt_token';
+
+  final ApiClient _apiClient;
+  late final HomeCareApi _api;
+
+  bool _backendConnected = false;
+  bool _isBootstrapping = true;
+  String? _lastSyncError;
 
   PatientProfile? _currentPatient;
   DoctorProfile? _currentDoctor;
@@ -65,17 +71,26 @@ class HomeCareState extends ChangeNotifier {
   late List<String> _notifications;
   late List<String> _doctorNotifications;
   late List<PayoutHistoryEntry> _payoutHistory;
-  final Set<String> _savedDoctorIds = {'doc_001'};
+  PayoutSummary? _serverPayoutSummary;
 
-  // Doctor notification preferences (demo state)
+  final Set<String> _savedDoctorIds = {'doc_001'};
+  final Map<String, String> _patientNamesById = {};
+
+  // Doctor notification preferences
   bool _doctorBookingAlerts = true;
   bool _doctorPayoutAlerts = true;
   bool _doctorEmailSummary = true;
 
-  // Doctor payout bank account (demo state)
+  // Doctor payout bank account
   String _bankName = 'HBL (Habib Bank Limited)';
   String _accountTitle = 'Dr. Ahmed Raza';
   String _ibanFull = 'PK36HABB0012345678904821';
+
+  HomeCareApi get api => _api;
+  bool get isBackendConnected => _backendConnected;
+  bool get isBootstrapping => _isBootstrapping;
+  bool get isAuthenticatedLive => _apiClient.hasToken;
+  String? get lastSyncError => _lastSyncError;
 
   PatientProfile? get currentPatient => _currentPatient;
   DoctorProfile? get currentDoctor => _currentDoctor;
@@ -103,8 +118,327 @@ class HomeCareState extends ChangeNotifier {
         ? cleaned.substring(cleaned.length - 4)
         : cleaned;
     final shortBank = _bankName.split(' ').first;
-    return '$shortBank •••• $last4';
+    return last4.isNotEmpty ? '$shortBank •••• $last4' : shortBank;
   }
+
+  // ---- Startup Bootstrap & Token Persistence ----
+
+  Future<void> bootstrap() async {
+    _isBootstrapping = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedToken = prefs.getString(_tokenPrefKey);
+      if (savedToken != null && savedToken.isNotEmpty) {
+        _apiClient.setToken(savedToken);
+      }
+
+      await refreshPublicDoctors();
+
+      if (_apiClient.hasToken) {
+        try {
+          final me = await _api.fetchMe();
+          final role = me['role'] as String?;
+          if (role == 'patient' && me['patient'] is Map<String, dynamic>) {
+            _currentPatient = HomeCareApi.parsePatient(
+              me['patient'] as Map<String, dynamic>,
+            );
+            _currentDoctor = null;
+            _selectedCity = _currentPatient!.city;
+            await refreshPatientData();
+          } else if (role == 'doctor' && me['doctor'] is Map<String, dynamic>) {
+            final docJson = me['doctor'] as Map<String, dynamic>;
+            _applyDoctorMetadata(docJson);
+            _currentDoctor = HomeCareApi.parseDoctor(docJson);
+            _currentPatient = null;
+            await refreshDoctorData();
+          }
+        } on ApiException catch (e) {
+          if (e.statusCode == 401) {
+            await _clearSavedToken();
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('HomeCare bootstrap fallback to local seed: $e');
+    } finally {
+      _isBootstrapping = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _saveToken(String token) async {
+    _apiClient.setToken(token);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_tokenPrefKey, token);
+  }
+
+  Future<void> _clearSavedToken() async {
+    _apiClient.clearToken();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_tokenPrefKey);
+  }
+
+  void _applyDoctorMetadata(Map<String, dynamic> docJson) {
+    _bankName = (docJson['bank_name'] as String?) ?? _bankName;
+    _accountTitle = (docJson['account_title'] as String?) ?? _accountTitle;
+    _ibanFull = (docJson['iban'] as String?) ?? _ibanFull;
+    _doctorBookingAlerts =
+        (docJson['booking_alerts_enabled'] as bool?) ?? _doctorBookingAlerts;
+    _doctorPayoutAlerts =
+        (docJson['payout_alerts_enabled'] as bool?) ?? _doctorPayoutAlerts;
+    _doctorEmailSummary =
+        (docJson['email_summary_enabled'] as bool?) ?? _doctorEmailSummary;
+  }
+
+  Future<void> refreshPublicDoctors() async {
+    try {
+      final fetched = await _api.fetchPublicDoctors();
+      _doctors = fetched;
+      _backendConnected = true;
+      _lastSyncError = null;
+      notifyListeners();
+    } catch (e) {
+      _backendConnected = false;
+      debugPrint('Could not load doctors from API: $e');
+    }
+  }
+
+  Future<void> refreshPatientData() async {
+    if (!_apiClient.hasToken || _currentPatient == null) return;
+    try {
+      final results = await Future.wait([
+        _api.fetchPublicDoctors(),
+        _api.fetchPatientAppointments(),
+        _api.fetchSavedDoctorIds(),
+      ]);
+
+      _doctors = results[0] as List<DoctorProfile>;
+      final parsedApts = results[1] as List<ParsedAppointment>;
+      _storeParsedAppointments(parsedApts);
+
+      final savedIds = results[2] as List<String>;
+      _savedDoctorIds
+        ..clear()
+        ..addAll(savedIds);
+
+      _backendConnected = true;
+      _lastSyncError = null;
+      notifyListeners();
+    } catch (e) {
+      _lastSyncError = e.toString();
+      debugPrint('Patient data refresh failed: $e');
+    }
+  }
+
+  Future<void> refreshDoctorData() async {
+    if (!_apiClient.hasToken || _currentDoctor == null) return;
+    try {
+      final results = await Future.wait([
+        _api.fetchMyClinics(),
+        _api.fetchDoctorAppointments(),
+        _api.fetchDoctorPayoutSummary(),
+        _api.fetchPublicDoctors(),
+      ]);
+
+      final clinics = results[0] as List<HospitalClinic>;
+      final parsedApts = results[1] as List<ParsedAppointment>;
+      final payoutData = results[2] as DoctorPayoutData;
+      final publicDocs = results[3] as List<DoctorProfile>;
+
+      _doctors = publicDocs;
+      _storeParsedAppointments(parsedApts);
+
+      _serverPayoutSummary = payoutData.summary;
+      _bankName = payoutData.bankName;
+      if (payoutData.accountTitle.isNotEmpty) {
+        _accountTitle = payoutData.accountTitle;
+      }
+      _payoutHistory = payoutData.history;
+
+      final current = _currentDoctor!;
+      _currentDoctor = _rebuildDoctorWithClinics(current, clinics);
+
+      _backendConnected = true;
+      _lastSyncError = null;
+      notifyListeners();
+    } catch (e) {
+      _lastSyncError = e.toString();
+      debugPrint('Doctor data refresh failed: $e');
+    }
+  }
+
+  void _storeParsedAppointments(List<ParsedAppointment> parsed) {
+    _appointments = parsed.map((p) => p.appointment).toList();
+    for (final p in parsed) {
+      _patientNamesById[p.appointment.patientId] = p.patientName;
+    }
+  }
+
+  // ---- Live Async Auth & Verification Methods ----
+
+  Future<PatientOtpResult> requestPatientOtp(String phone) async {
+    final res = await _api.requestPatientOtp(phone);
+    _backendConnected = true;
+    return res;
+  }
+
+  Future<PatientProfile> verifyPatientOtp({
+    required String phone,
+    required String code,
+    String? fullName,
+    String? email,
+    String? city,
+    String? optionalPassword,
+  }) async {
+    final auth = await _api.verifyPatientOtp(
+      phone: phone,
+      code: code,
+      fullName: fullName,
+      email: email,
+      city: city,
+      optionalPassword: optionalPassword,
+    );
+    await _saveToken(auth.accessToken);
+    _currentPatient = auth.patient;
+    _currentDoctor = null;
+    _selectedCity = auth.patient.city;
+    _backendConnected = true;
+    notifyListeners();
+    await refreshPatientData();
+    return auth.patient;
+  }
+
+  Future<PatientProfile> loginPatientWithPassword({
+    required String identifier,
+    required String password,
+  }) async {
+    final auth = await _api.loginPatientWithPassword(
+      identifier: identifier,
+      password: password,
+    );
+    await _saveToken(auth.accessToken);
+    _currentPatient = auth.patient;
+    _currentDoctor = null;
+    _selectedCity = auth.patient.city;
+    _backendConnected = true;
+    notifyListeners();
+    await refreshPatientData();
+    return auth.patient;
+  }
+
+  Future<DoctorProfile> registerDoctorLive({
+    required String fullName,
+    required String email,
+    required String phone,
+    required String pmdcNumber,
+    required String specialty,
+    required String city,
+    required String password,
+  }) async {
+    final auth = await _api.registerDoctor(
+      fullName: fullName,
+      email: email,
+      phone: phone,
+      pmdcNumber: pmdcNumber,
+      specialty: specialty,
+      city: city,
+      password: password,
+    );
+    await _saveToken(auth.accessToken);
+    _currentDoctor = auth.doctor;
+    _currentPatient = null;
+    _bankName = auth.bankName;
+    _accountTitle = auth.accountTitle;
+    _ibanFull = auth.iban;
+    _doctorBookingAlerts = auth.bookingAlerts;
+    _doctorPayoutAlerts = auth.payoutAlerts;
+    _doctorEmailSummary = auth.emailSummary;
+    _backendConnected = true;
+    notifyListeners();
+    await refreshDoctorData();
+    return _currentDoctor!;
+  }
+
+  Future<DoctorProfile> loginDoctorLive({
+    required String email,
+    required String password,
+  }) async {
+    final auth = await _api.loginDoctor(
+      email: email,
+      password: password,
+    );
+    await _saveToken(auth.accessToken);
+    _currentDoctor = auth.doctor;
+    _currentPatient = null;
+    _bankName = auth.bankName;
+    _accountTitle = auth.accountTitle;
+    _ibanFull = auth.iban;
+    _doctorBookingAlerts = auth.bookingAlerts;
+    _doctorPayoutAlerts = auth.payoutAlerts;
+    _doctorEmailSummary = auth.emailSummary;
+    _backendConnected = true;
+    notifyListeners();
+    await refreshDoctorData();
+    return _currentDoctor!;
+  }
+
+  Future<void> uploadVerificationDocumentLive({
+    required String docType,
+    required String fileName,
+    required List<int> bytes,
+  }) async {
+    await _api.uploadVerificationDocument(
+      docType: docType,
+      fileName: fileName,
+      bytes: bytes,
+    );
+  }
+
+  Future<DoctorProfile> payRegistrationFeeLive(String paymentMethod) async {
+    final updated = await _api.payRegistrationFee(
+      paymentMethod: paymentMethod,
+      existingClinics: _currentDoctor?.clinics ?? const [],
+    );
+    _currentDoctor = updated;
+    notifyListeners();
+    return updated;
+  }
+
+  Future<VerificationStatusData?> refreshVerificationStatusLive() async {
+    if (!_apiClient.hasToken || _currentDoctor == null) return null;
+    final status = await _api.fetchVerificationStatus();
+    final cur = _currentDoctor!;
+    _currentDoctor = DoctorProfile(
+      id: cur.id,
+      name: cur.name,
+      email: cur.email,
+      phone: cur.phone,
+      pmdcNumber: cur.pmdcNumber,
+      specialty: cur.specialty,
+      title: cur.title,
+      qualification: cur.qualification,
+      experienceYears: cur.experienceYears,
+      rating: cur.rating,
+      reviewCount: cur.reviewCount,
+      city: cur.city,
+      baseFeePkr: cur.baseFeePkr,
+      availabilityLabel: cur.availabilityLabel,
+      photoUrl: cur.photoUrl,
+      verificationStatus: status.status,
+      rejectionReason: status.rejectionReason,
+      registrationFeePaid: status.registrationFeePaid,
+      registrationFeeRefunded: status.registrationFeeRefunded,
+      acceptingBookings: status.acceptingBookings,
+      clinics: cur.clinics,
+    );
+    notifyListeners();
+    if (status.status == VerificationStatus.approved) {
+      await refreshDoctorData();
+    }
+    return status;
+  }
+
+  // ---- Lookups ----
 
   bool isDoctorSaved(String doctorId) => _savedDoctorIds.contains(doctorId);
 
@@ -119,6 +453,8 @@ class HomeCareState extends ChangeNotifier {
       _doctors.where((d) => _savedDoctorIds.contains(d.id)).toList();
 
   String patientNameFor(String patientId) {
+    final cached = _patientNamesById[patientId];
+    if (cached != null && cached.isNotEmpty) return cached;
     if (_currentPatient != null && _currentPatient!.id == patientId) {
       return _currentPatient!.name;
     }
@@ -140,7 +476,7 @@ class HomeCareState extends ChangeNotifier {
     return _appointments.where((a) => a.doctorId == doctorId).toList();
   }
 
-  // ---- Patient Auth & Profile ----
+  // ---- Patient Profile & Actions (Synced with FastAPI when logged in) ----
 
   void signInPatient(PatientProfile profile) {
     _currentPatient = profile;
@@ -152,12 +488,43 @@ class HomeCareState extends ChangeNotifier {
     _currentPatient = updated;
     _selectedCity = updated.city;
     notifyListeners();
+
+    if (_apiClient.hasToken) {
+      unawaited(
+        _api
+            .updatePatientProfile(
+          name: updated.name,
+          email: updated.email,
+          phone: updated.phone,
+          city: updated.city,
+          appointmentUpdatesEnabled: updated.appointmentUpdatesEnabled,
+          appointmentRemindersEnabled: updated.appointmentRemindersEnabled,
+          newsEnabled: updated.newsEnabled,
+        )
+            .then((saved) {
+          _currentPatient = saved;
+          _selectedCity = saved.city;
+          notifyListeners();
+        })
+            .catchError((Object e) {
+          debugPrint('Sync updatePatientProfile error: $e');
+        }),
+      );
+    }
   }
 
   void setSelectedCity(String city) {
     _selectedCity = city;
     if (_currentPatient != null) {
       _currentPatient = _currentPatient!.copyWith(city: city);
+      if (_apiClient.hasToken) {
+        unawaited(
+          _api.updatePatientProfile(city: city).catchError((Object e) {
+            debugPrint('Sync city error: $e');
+            return _currentPatient!;
+          }),
+        );
+      }
     }
     notifyListeners();
   }
@@ -169,15 +536,25 @@ class HomeCareState extends ChangeNotifier {
       _savedDoctorIds.add(doctorId);
     }
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentPatient != null) {
+      unawaited(
+        _api.toggleSavedDoctor(doctorId).catchError((Object e) {
+          debugPrint('Sync toggleSavedDoctor error: $e');
+          return false;
+        }),
+      );
+    }
   }
 
   void signOutPatient() {
     _currentPatient = null;
     _selectedCity = PakistanCities.defaultCity;
+    unawaited(_clearSavedToken());
     notifyListeners();
   }
 
-  // ---- Doctor Auth, Profile, Schedule & Bank ----
+  // ---- Doctor Profile, Schedule & Bank (Synced with FastAPI when logged in) ----
 
   void signInDoctor(DoctorProfile doctor) {
     _currentDoctor = doctor;
@@ -197,12 +574,47 @@ class HomeCareState extends ChangeNotifier {
       _doctors = [updated, ..._doctors];
     }
     notifyListeners();
+
+    if (_apiClient.hasToken) {
+      unawaited(
+        _api
+            .updateDoctorProfile(
+          name: updated.name,
+          email: updated.email,
+          phone: updated.phone,
+          city: updated.city,
+          specialty: updated.specialty,
+          title: updated.title,
+          qualification: updated.qualification,
+          experienceYears: updated.experienceYears,
+          acceptingBookings: updated.acceptingBookings,
+          existingClinics: updated.clinics,
+        )
+            .then((saved) {
+          _currentDoctor = saved;
+          notifyListeners();
+        })
+            .catchError((Object e) {
+          debugPrint('Sync updateDoctorProfile error: $e');
+        }),
+      );
+    }
   }
 
   void addClinicForCurrentDoctor(HospitalClinic clinic) {
     final current = _currentDoctor ?? _doctors.first;
     final updatedClinics = [...current.clinics, clinic];
-    _saveUpdatedClinics(current, updatedClinics);
+    _applyClinicsLocally(current, updatedClinics);
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api.addMyClinic(clinic).then((_) => refreshDoctorData()).catchError(
+              (Object e) {
+            debugPrint('Sync addClinic error: $e');
+          },
+        ),
+      );
+    }
   }
 
   void updateClinicForCurrentDoctor(HospitalClinic updatedClinic) {
@@ -210,14 +622,36 @@ class HomeCareState extends ChangeNotifier {
     final updatedClinics = current.clinics
         .map((c) => c.id == updatedClinic.id ? updatedClinic : c)
         .toList();
-    _saveUpdatedClinics(current, updatedClinics);
+    _applyClinicsLocally(current, updatedClinics);
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .updateMyClinic(updatedClinic)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync updateClinic error: $e');
+        }),
+      );
+    }
   }
 
   void removeClinicForCurrentDoctor(String clinicId) {
     final current = _currentDoctor ?? _doctors.first;
     final updatedClinics =
     current.clinics.where((c) => c.id != clinicId).toList();
-    _saveUpdatedClinics(current, updatedClinics);
+    _applyClinicsLocally(current, updatedClinics);
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .deleteMyClinic(clinicId)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync removeClinic error: $e');
+        }),
+      );
+    }
   }
 
   void toggleClinicActiveForCurrentDoctor(String clinicId) {
@@ -237,10 +671,21 @@ class HomeCareState extends ChangeNotifier {
         isActive: !c.isActive,
       );
     }).toList();
-    _saveUpdatedClinics(current, updatedClinics);
+    _applyClinicsLocally(current, updatedClinics);
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .toggleMyClinic(clinicId)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync toggleClinic error: $e');
+        }),
+      );
+    }
   }
 
-  void _saveUpdatedClinics(
+  DoctorProfile _rebuildDoctorWithClinics(
       DoctorProfile current,
       List<HospitalClinic> clinics,
       ) {
@@ -256,31 +701,45 @@ class HomeCareState extends ChangeNotifier {
         ? 'Today · ${activeClinics.first.slotsPkt.first} PKT'
         : 'No active slots';
 
-    updateDoctorProfile(
-      DoctorProfile(
-        id: current.id,
-        name: current.name,
-        email: current.email,
-        phone: current.phone,
-        pmdcNumber: current.pmdcNumber,
-        specialty: current.specialty,
-        title: current.title,
-        qualification: current.qualification,
-        experienceYears: current.experienceYears,
-        rating: current.rating,
-        reviewCount: current.reviewCount,
-        city: current.city,
-        baseFeePkr: lowestFee,
-        availabilityLabel: nextSlotLabel,
-        photoUrl: current.photoUrl,
-        verificationStatus: current.verificationStatus,
-        rejectionReason: current.rejectionReason,
-        registrationFeePaid: current.registrationFeePaid,
-        registrationFeeRefunded: current.registrationFeeRefunded,
-        acceptingBookings: current.acceptingBookings,
-        clinics: clinics,
-      ),
+    return DoctorProfile(
+      id: current.id,
+      name: current.name,
+      email: current.email,
+      phone: current.phone,
+      pmdcNumber: current.pmdcNumber,
+      specialty: current.specialty,
+      title: current.title,
+      qualification: current.qualification,
+      experienceYears: current.experienceYears,
+      rating: current.rating,
+      reviewCount: current.reviewCount,
+      city: current.city,
+      baseFeePkr: lowestFee,
+      availabilityLabel: nextSlotLabel,
+      photoUrl: current.photoUrl,
+      verificationStatus: current.verificationStatus,
+      rejectionReason: current.rejectionReason,
+      registrationFeePaid: current.registrationFeePaid,
+      registrationFeeRefunded: current.registrationFeeRefunded,
+      acceptingBookings: current.acceptingBookings,
+      clinics: clinics,
     );
+  }
+
+  void _applyClinicsLocally(
+      DoctorProfile current,
+      List<HospitalClinic> clinics,
+      ) {
+    final updated = _rebuildDoctorWithClinics(current, clinics);
+    _currentDoctor = updated;
+    final idx = _doctors.indexWhere((d) => d.id == updated.id);
+    if (idx != -1) {
+      _doctors = [
+        for (int i = 0; i < _doctors.length; i++)
+          if (i == idx) updated else _doctors[i],
+      ];
+    }
+    notifyListeners();
   }
 
   void updateDoctorNotificationPrefs({
@@ -292,6 +751,22 @@ class HomeCareState extends ChangeNotifier {
     if (payoutAlerts != null) _doctorPayoutAlerts = payoutAlerts;
     if (emailSummary != null) _doctorEmailSummary = emailSummary;
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .updateDoctorProfile(
+          bookingAlertsEnabled: bookingAlerts,
+          payoutAlertsEnabled: payoutAlerts,
+          emailSummaryEnabled: emailSummary,
+          existingClinics: _currentDoctor!.clinics,
+        )
+            .catchError((Object e) {
+          debugPrint('Sync notification prefs error: $e');
+          return _currentDoctor!;
+        }),
+      );
+    }
   }
 
   void updateDoctorBankAccount({
@@ -303,14 +778,32 @@ class HomeCareState extends ChangeNotifier {
     _accountTitle = accountTitle.trim();
     _ibanFull = iban.trim().toUpperCase();
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .updateDoctorProfile(
+          bankName: _bankName,
+          accountTitle: _accountTitle,
+          iban: _ibanFull,
+          existingClinics: _currentDoctor!.clinics,
+        )
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync bank account error: $e');
+        }),
+      );
+    }
   }
 
   void signOutDoctor() {
     _currentDoctor = null;
+    _serverPayoutSummary = null;
+    unawaited(_clearSavedToken());
     notifyListeners();
   }
 
-  // ---- Appointments & Payments ----
+  // ---- Appointments & Payments (Synced with FastAPI when logged in) ----
 
   Appointment requestAppointment({
     required DoctorProfile doctor,
@@ -321,9 +814,10 @@ class HomeCareState extends ChangeNotifier {
   }) {
     final now = DateTime.now();
     final trimmedReason = visitReason?.trim();
+    final tempId = 'apt_${now.millisecondsSinceEpoch}';
 
     final appointment = Appointment(
-      id: 'apt_${now.millisecondsSinceEpoch}',
+      id: tempId,
       patientId: _currentPatient?.id ?? 'pat_001',
       doctorId: doctor.id,
       doctorName: doctor.name,
@@ -356,10 +850,31 @@ class HomeCareState extends ChangeNotifier {
       ..._doctorNotifications,
     ];
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentPatient != null) {
+      unawaited(
+        _api
+            .createAppointment(
+          doctorId: doctor.id,
+          clinicId: clinic.id,
+          dateIso: dateIso,
+          timeSlotPkt: timeSlotPkt,
+          visitReason: trimmedReason,
+        )
+            .then((_) => refreshPatientData())
+            .catchError((Object e) {
+          debugPrint('Sync createAppointment error: $e');
+        }),
+      );
+    }
+
     return appointment;
   }
 
-  void payForAppointment(String appointmentId) {
+  void payForAppointment(
+      String appointmentId, {
+        String paymentMethod = 'JazzCash',
+      }) {
     _appointments = _appointments.map((apt) {
       if (apt.id != appointmentId || apt.status != AppointmentStatus.approved) {
         return apt;
@@ -375,6 +890,17 @@ class HomeCareState extends ChangeNotifier {
       ..._notifications,
     ];
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentPatient != null) {
+      unawaited(
+        _api
+            .payAppointment(appointmentId, paymentMethod: paymentMethod)
+            .then((_) => refreshPatientData())
+            .catchError((Object e) {
+          debugPrint('Sync payAppointment error: $e');
+        }),
+      );
+    }
   }
 
   void cancelAppointment(
@@ -390,6 +916,19 @@ class HomeCareState extends ChangeNotifier {
       );
     }).toList();
     notifyListeners();
+
+    if (_apiClient.hasToken) {
+      unawaited(
+        _api.cancelAppointment(appointmentId).then((_) {
+          if (_currentDoctor != null) {
+            return refreshDoctorData();
+          }
+          return refreshPatientData();
+        }).catchError((Object e) {
+          debugPrint('Sync cancelAppointment error: $e');
+        }),
+      );
+    }
   }
 
   void approveAppointment(String appointmentId) {
@@ -398,6 +937,17 @@ class HomeCareState extends ChangeNotifier {
       return _copyAppointment(apt, status: AppointmentStatus.approved);
     }).toList();
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .approveAppointment(appointmentId)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync approveAppointment error: $e');
+        }),
+      );
+    }
   }
 
   void completeAppointment(String appointmentId) {
@@ -410,6 +960,17 @@ class HomeCareState extends ChangeNotifier {
       );
     }).toList();
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .completeAppointment(appointmentId)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync completeAppointment error: $e');
+        }),
+      );
+    }
   }
 
   void markNoShow(String appointmentId) {
@@ -418,9 +979,24 @@ class HomeCareState extends ChangeNotifier {
       return _copyAppointment(apt, status: AppointmentStatus.noShow);
     }).toList();
     notifyListeners();
+
+    if (_apiClient.hasToken && _currentDoctor != null) {
+      unawaited(
+        _api
+            .markNoShow(appointmentId)
+            .then((_) => refreshDoctorData())
+            .catchError((Object e) {
+          debugPrint('Sync markNoShow error: $e');
+        }),
+      );
+    }
   }
 
   PayoutSummary payoutSummaryForDoctor(String doctorId) {
+    if (_serverPayoutSummary != null && _currentDoctor?.id == doctorId) {
+      return _serverPayoutSummary!;
+    }
+
     final docAppointments = appointmentsForDoctor(doctorId);
     int gross = 0;
     double refunds = 0;
@@ -483,7 +1059,7 @@ class HomeCareState extends ChangeNotifier {
     );
   }
 
-  // ---- Demo Seed Data ----
+  // ---- Offline Fallback Seed Data ----
 
   List<DoctorProfile> _seedDoctors() {
     return const [
@@ -746,7 +1322,6 @@ class HomeCareState extends ChangeNotifier {
     final now = DateTime.now();
 
     return [
-      // Dr. Ahmed Raza's Cardiology appointments
       Appointment(
         id: 'apt_100',
         patientId: 'pat_002',
@@ -827,7 +1402,6 @@ class HomeCareState extends ChangeNotifier {
         status: AppointmentStatus.completed,
         paid: true,
       ),
-      // Other doctors' appointments (for Patient Portal variety)
       Appointment(
         id: 'apt_102',
         patientId: 'pat_001',

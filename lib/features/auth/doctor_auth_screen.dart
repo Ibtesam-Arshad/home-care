@@ -14,6 +14,19 @@ class DoctorAuthScreen extends StatefulWidget {
 }
 
 class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
+  static const List<String> _specialties = [
+    'Cardiology',
+    'Dermatology',
+    'Neurology',
+    'Pediatrics',
+    'Dentistry',
+    'General Physician',
+    'Gynecology',
+    'Orthopedics',
+    'ENT Specialist',
+    'Psychiatry',
+  ];
+
   final _formKey = GlobalKey<FormState>();
 
   final _nameController = TextEditingController();
@@ -22,22 +35,13 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
   final _pmdcController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  static const List<String> _specialties = [
-    'Cardiology',
-    'Dermatology',
-    'Neurology',
-    'Pediatrics',
-    'Dentistry',
-    'General Physician',
-  ];
-
   bool _isCreateAccount = false;
   bool _obscurePassword = true;
-  bool _acceptedTerms = false;
+  bool _isLoading = false;
 
   String _selectedSpecialty = _specialties.first;
   String _selectedCity = PakistanCities.defaultCity;
-  String? _termsError;
+  String? _apiError;
 
   @override
   void dispose() {
@@ -59,135 +63,67 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
     return '+92 ${_phoneController.text.trim()}';
   }
 
-  void _switchMode(bool createAccount) {
-    setState(() {
-      _isCreateAccount = createAccount;
-      _termsError = null;
-    });
-  }
-
-  void _fillDemoDoctorLogin() {
+  void _fillDemoDoctor() {
     setState(() {
       _isCreateAccount = false;
       _emailController.text = 'ahmed.raza@homecare.pk';
       _passwordController.text = 'HomeCare123';
+      _apiError = null;
     });
   }
 
-  void _submit() {
-    final isValid = _formKey.currentState?.validate() ?? false;
-    if (_isCreateAccount && !_acceptedTerms) {
-      setState(() {
-        _termsError =
-        'Please accept the Terms, Privacy Policy & PKR 5,000 fee terms to continue.';
-      });
-      return;
-    }
-    setState(() => _termsError = null);
-    if (!isValid) return;
+  Future<void> _submit() async {
+    if (_isLoading) return;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    setState(() {
+      _isLoading = true;
+      _apiError = null;
+    });
 
     final state = HomeCareScope.read(context);
-    final email = _emailController.text.trim().toLowerCase();
 
-    if (!_isCreateAccount) {
-      // Match an existing seeded doctor by email, or default to Dr. Ahmed Raza for demo login
-      final matched = state.doctors.where(
-            (d) => d.email.toLowerCase() == email,
-      );
-      final signedInDoctor = matched.isNotEmpty
-          ? matched.first
-          : state.doctors.first;
-
-      state.signInDoctor(signedInDoctor);
-
-      final nextRoute =
-      signedInDoctor.verificationStatus == VerificationStatus.approved
-          ? AppRoutes.doctorShell
-          : AppRoutes.doctorVerificationGate;
-
-      Navigator.of(context).pushNamedAndRemoveUntil(
-        nextRoute,
-            (_) => false,
-      );
-      return;
-    }
-
-    // Create account -> start PMDC Verification Upload flow
-    final enteredName = _nameController.text.trim();
-    final formattedName = enteredName.toLowerCase().startsWith('dr.')
-        ? enteredName
-        : 'Dr. $enteredName';
-
-    final newDoctor = DoctorProfile(
-      id: 'doc_${DateTime.now().millisecondsSinceEpoch}',
-      name: formattedName,
-      email: email,
-      phone: _formattedPhone(),
-      pmdcNumber: _pmdcController.text.trim().toUpperCase(),
-      specialty: _selectedSpecialty,
-      title: 'Consultant $_selectedSpecialty',
-      qualification: 'MBBS',
-      experienceYears: 5,
-      rating: 5.0,
-      reviewCount: 0,
-      city: _selectedCity,
-      baseFeePkr: 2000,
-      availabilityLabel: 'Schedule pending verification',
-      verificationStatus: VerificationStatus.pendingReview,
-      registrationFeePaid: false,
-      registrationFeeRefunded: false,
-      acceptingBookings: false,
-      clinics: const [],
-    );
-
-    state.signInDoctor(newDoctor);
-
-    Navigator.of(context).pushNamed(AppRoutes.doctorVerificationUpload);
-  }
-
-  Future<void> _openSpecialtyPicker() async {
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Select your specialty',
-                  style: Theme.of(sheetContext).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 10),
-                ..._specialties.map((specialty) {
-                  final isSelected = specialty == _selectedSpecialty;
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(specialty),
-                    trailing: isSelected
-                        ? const Icon(
-                      Icons.check_circle_rounded,
-                      color: AppColors.primary,
-                    )
-                        : null,
-                    onTap: () => Navigator.of(sheetContext).pop(specialty),
-                  );
-                }),
-              ],
-            ),
-          ),
+    try {
+      if (_isCreateAccount) {
+        await state.registerDoctorLive(
+          fullName: _nameController.text.trim(),
+          email: _emailController.text.trim(),
+          phone: _formattedPhone(),
+          pmdcNumber: _pmdcController.text.trim(),
+          specialty: _selectedSpecialty,
+          city: _selectedCity,
+          password: _passwordController.text,
         );
-      },
-    );
+        if (!mounted) return;
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          AppRoutes.doctorVerificationUpload,
+              (_) => false,
+        );
+      } else {
+        final doctor = await state.loginDoctorLive(
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+        );
+        if (!mounted) return;
 
-    if (picked != null && mounted) {
-      setState(() => _selectedSpecialty = picked);
+        final String nextRoute;
+        if (doctor.verificationStatus == VerificationStatus.approved) {
+          nextRoute = AppRoutes.doctorShell;
+        } else if (!doctor.registrationFeePaid) {
+          nextRoute = AppRoutes.doctorVerificationUpload;
+        } else {
+          nextRoute = AppRoutes.doctorVerificationGate;
+        }
+
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          nextRoute,
+              (_) => false,
+        );
+      }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _apiError = e.message);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -201,9 +137,9 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (sheetContext) {
+      builder: (context) {
         return StatefulBuilder(
-          builder: (modalContext, setModalState) {
+          builder: (context, setModalState) {
             final results = PakistanCities.search(query);
             return SafeArea(
               child: Padding(
@@ -211,7 +147,7 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                   20,
                   16,
                   20,
-                  MediaQuery.of(modalContext).viewInsets.bottom + 16,
+                  MediaQuery.of(context).viewInsets.bottom + 16,
                 ),
                 child: SizedBox(
                   height: 420,
@@ -219,8 +155,8 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'Select primary practice city',
-                        style: Theme.of(modalContext).textTheme.headlineSmall,
+                        'Select practice city',
+                        style: Theme.of(context).textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 12),
                       TextField(
@@ -235,33 +171,22 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                       ),
                       const SizedBox(height: 12),
                       Expanded(
-                        child: results.isEmpty
-                            ? Center(
-                          child: Text(
-                            'No matching cities found.',
-                            style: Theme.of(modalContext)
-                                .textTheme
-                                .bodyMedium
-                                ?.copyWith(color: AppColors.mutedText),
-                          ),
-                        )
-                            : ListView.separated(
+                        child: ListView.separated(
                           itemCount: results.length,
                           separatorBuilder: (_, _) => const Divider(),
-                          itemBuilder: (_, index) {
+                          itemBuilder: (context, index) {
                             final city = results[index];
-                            final isSelected = city == _selectedCity;
+                            final selected = city == _selectedCity;
                             return ListTile(
                               contentPadding: EdgeInsets.zero,
                               title: Text(city),
-                              trailing: isSelected
+                              trailing: selected
                                   ? const Icon(
                                 Icons.check_circle_rounded,
                                 color: AppColors.primary,
                               )
                                   : null,
-                              onTap: () =>
-                                  Navigator.of(sheetContext).pop(city),
+                              onTap: () => Navigator.of(context).pop(city),
                             );
                           },
                         ),
@@ -279,60 +204,6 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
     if (picked != null && mounted) {
       setState(() => _selectedCity = picked);
     }
-  }
-
-  Future<void> _openForgotPasswordDialog() async {
-    final sentEmail = await showDialog<String>(
-      context: context,
-      builder: (_) => _ForgotPasswordDialog(
-        initialEmail: _emailController.text.trim(),
-      ),
-    );
-
-    if (sentEmail != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Password reset link sent to $sentEmail (demo mode).',
-          ),
-        ),
-      );
-    }
-  }
-
-  void _showDoctorTermsDialog() {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: const Text('Doctor Terms & Fee Policy'),
-          content: const Text(
-            'Placeholder policy for Home Care prototype:\n\n'
-                '• Doctors pay a one-time PKR 5,000 registration fee, fully refundable if PMDC verification is rejected.\n'
-                '• Profiles stay hidden from patients until PMDC verification is approved.\n'
-                '• Home Care charges a 5% platform commission per completed booking with automatic weekly bank payouts.\n'
-                '• Pending patient requests auto-expire after 24 hours with no charge.\n'
-                '• Doctor cancellations refund 100% to the patient.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text(
-                'Close',
-                style: TextStyle(
-                  color: AppColors.primary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
   }
 
   @override
@@ -353,11 +224,9 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
           child: Form(
             key: _formKey,
-            autovalidateMode: AutovalidateMode.onUserInteraction,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Segmented toggle: Log in / Create account
                 Container(
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
@@ -368,17 +237,23 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: _SegmentButton(
+                        child: _DocSegmentButton(
                           label: 'Log in',
                           selected: !_isCreateAccount,
-                          onTap: () => _switchMode(false),
+                          onTap: () => setState(() {
+                            _isCreateAccount = false;
+                            _apiError = null;
+                          }),
                         ),
                       ),
                       Expanded(
-                        child: _SegmentButton(
-                          label: 'Create account',
+                        child: _DocSegmentButton(
+                          label: 'Register (PMDC)',
                           selected: _isCreateAccount,
-                          onTap: () => _switchMode(true),
+                          onTap: () => setState(() {
+                            _isCreateAccount = true;
+                            _apiError = null;
+                          }),
                         ),
                       ),
                     ],
@@ -389,64 +264,38 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                 Text(
                   _isCreateAccount
                       ? 'Register your PMDC profile'
-                      : 'Welcome back, Doctor',
+                      : 'Doctor Portal sign in',
                   style: textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 6),
                 Text(
                   _isCreateAccount
-                      ? 'Complete your PMDC verification to manage hospital schedules and accept clinic appointments.'
-                      : 'Sign in with your verified email and password to manage appointments and payouts.',
+                      ? 'Complete registration, upload your PMDC license & CNIC, and pay the refundable PKR 5,000 verification fee.'
+                      : 'Sign in with your registered email and password to manage requests, clinics, and weekly payouts.',
                   style: textTheme.bodyMedium?.copyWith(
                     color: AppColors.mutedText,
                   ),
                 ),
                 const SizedBox(height: 18),
 
-                // Demo quick-fill helper on Log in
-                if (!_isCreateAccount) ...[
+                if (_apiError != null) ...[
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AppColors.softTint,
+                      color: const Color(0xFFFAF0EC),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
+                      border: Border.all(color: AppColors.formError),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.verified_user_outlined,
-                          size: 18,
-                          color: AppColors.primary,
-                        ),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Demo verified doctor: Dr. Ahmed Raza',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.ink,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _fillDemoDoctorLogin,
-                          child: const Text(
-                            'Auto-fill',
-                            style: TextStyle(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      _apiError!,
+                      style: const TextStyle(
+                        color: AppColors.formError,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                 ],
 
                 if (_isCreateAccount) ...[
@@ -455,51 +304,66 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                   TextFormField(
                     controller: _nameController,
                     textCapitalization: TextCapitalization.words,
-                    autofillHints: const [AutofillHints.name],
                     decoration: const InputDecoration(
-                      hintText: 'e.g. Dr. Ayesha Malik',
+                      hintText: 'Dr. Ayesha Malik',
                       prefixIcon: Icon(Icons.person_outline_rounded),
                     ),
                     validator: (value) {
                       if (!_isCreateAccount) return null;
                       if (value == null || value.trim().length < 3) {
-                        return 'Please enter your full name.';
+                        return 'Enter your full name.';
                       }
                       return null;
                     },
                   ),
-                  const SizedBox(height: 16),
-                ],
+                  const SizedBox(height: 14),
 
-                Text('Email address', style: textTheme.labelLarge),
-                const SizedBox(height: 6),
-                TextFormField(
-                  controller: _emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  autofillHints: const [AutofillHints.email],
-                  decoration: const InputDecoration(
-                    hintText: 'doctor@hospital.pk',
-                    prefixIcon: Icon(Icons.email_outlined),
+                  Text('PMDC registration number', style: textTheme.labelLarge),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: _pmdcController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      hintText: 'PMDC-54120-P',
+                      prefixIcon: Icon(Icons.verified_user_outlined),
+                    ),
+                    validator: (value) {
+                      if (!_isCreateAccount) return null;
+                      if (value == null || value.trim().length < 5) {
+                        return 'Enter a valid PMDC registration number.';
+                      }
+                      return null;
+                    },
                   ),
-                  validator: (value) {
-                    final email = value?.trim() ?? '';
-                    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-                    if (!emailRegex.hasMatch(email)) {
-                      return 'Enter a valid email address.';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
-                if (_isCreateAccount) ...[
+                  Text('Primary specialty', style: textTheme.labelLarge),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    initialValue: _selectedSpecialty,
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.medical_services_outlined),
+                    ),
+                    items: _specialties
+                        .map(
+                          (s) => DropdownMenuItem(value: s, child: Text(s)),
+                    )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => _selectedSpecialty = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 14),
+
                   Text('Mobile number', style: textTheme.labelLarge),
                   const SizedBox(height: 6),
                   TextFormField(
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
-                      hintText: '300 1234567',
+                      hintText: '300 4112233',
                       prefixText: '+92 ',
                       prefixStyle: TextStyle(
                         color: AppColors.ink,
@@ -512,73 +376,14 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                       if (!_isCreateAccount) return null;
                       final digits = _digitsOnly(value ?? '');
                       if (digits.length != 10 || !digits.startsWith('3')) {
-                        return 'Enter a valid 10-digit mobile number starting with 3.';
+                        return 'Enter a valid 10-digit Pakistan mobile number.';
                       }
                       return null;
                     },
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
-                  Text('PMDC registration number', style: textTheme.labelLarge),
-                  const SizedBox(height: 6),
-                  TextFormField(
-                    controller: _pmdcController,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(
-                      hintText: 'e.g. PMDC-54120-P',
-                      helperText: 'Verified manually before your profile goes live',
-                      prefixIcon: Icon(Icons.badge_outlined),
-                    ),
-                    validator: (value) {
-                      if (!_isCreateAccount) return null;
-                      if ((value?.trim().length ?? 0) < 5) {
-                        return 'Enter your valid PMDC registration number.';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 16),
-
-                  Text('Primary specialty', style: textTheme.labelLarge),
-                  const SizedBox(height: 6),
-                  InkWell(
-                    onTap: _openSpecialtyPicker,
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.medical_services_outlined,
-                            color: AppColors.primary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              _selectedSpecialty,
-                              style: textTheme.bodyLarge,
-                            ),
-                          ),
-                          const Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            color: AppColors.mutedText,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  Text('Primary practice city', style: textTheme.labelLarge),
+                  Text('Practice city', style: textTheme.labelLarge),
                   const SizedBox(height: 6),
                   InkWell(
                     onTap: _openCityPicker,
@@ -615,24 +420,38 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                 ],
+
+                Text('Email address', style: textTheme.labelLarge),
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    hintText: 'ahmed.raza@homecare.pk',
+                    prefixIcon: Icon(Icons.email_outlined),
+                  ),
+                  validator: (value) {
+                    final email = value?.trim() ?? '';
+                    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+                    if (!emailRegex.hasMatch(email)) {
+                      return 'Enter a valid email address.';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 14),
 
                 Text('Password', style: textTheme.labelLarge),
                 const SizedBox(height: 6),
                 TextFormField(
                   controller: _passwordController,
                   obscureText: _obscurePassword,
-                  autofillHints: _isCreateAccount
-                      ? const [AutofillHints.newPassword]
-                      : const [AutofillHints.password],
                   decoration: InputDecoration(
                     hintText: 'Minimum 8 characters',
                     prefixIcon: const Icon(Icons.lock_outline_rounded),
                     suffixIcon: IconButton(
-                      tooltip: _obscurePassword
-                          ? 'Show password'
-                          : 'Hide password',
                       onPressed: () {
                         setState(() => _obscurePassword = !_obscurePassword);
                       },
@@ -644,147 +463,81 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     ),
                   ),
                   validator: (value) {
-                    if ((value?.trim().length ?? 0) < 8) {
+                    if ((value?.length ?? 0) < 8) {
                       return 'Password must be at least 8 characters.';
                     }
                     return null;
                   },
                 ),
-
-                if (!_isCreateAccount) ...[
-                  const SizedBox(height: 6),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: _openForgotPasswordDialog,
-                      child: const Text(
-                        'Forgot password?',
-                        style: TextStyle(
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                ] else ...[
-                  const SizedBox(height: 16),
-
-                  // One-time PKR 5,000 fee callout with refundability note
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.pendingBg,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.account_balance_wallet_outlined,
-                          size: 20,
-                          color: AppColors.pendingText,
-                        ),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'One-time PKR 5,000 registration fee',
-                                style: TextStyle(
-                                  color: AppColors.pendingText,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              SizedBox(height: 4),
-                              Text(
-                                'Collected after uploading your PMDC documents. Fully refundable if your PMDC verification is rejected.',
-                                style: TextStyle(
-                                  color: AppColors.ink,
-                                  fontSize: 12,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Consent checkbox
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Checkbox(
-                        value: _acceptedTerms,
-                        onChanged: (checked) {
-                          setState(() {
-                            _acceptedTerms = checked ?? false;
-                            if (_acceptedTerms) _termsError = null;
-                          });
-                        },
-                      ),
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: Wrap(
-                            children: [
-                              Text(
-                                'I agree to the one-time PKR 5,000 fee (refundable if PMDC verification is rejected) and ',
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                              GestureDetector(
-                                onTap: _showDoctorTermsDialog,
-                                child: Text(
-                                  'Doctor Terms & Privacy Policy',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: AppColors.primary,
-                                    fontWeight: FontWeight.w700,
-                                    decoration: TextDecoration.underline,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_termsError != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 12, top: 2),
-                      child: Text(
-                        _termsError!,
-                        style: const TextStyle(
-                          color: AppColors.formError,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                ],
-
                 const SizedBox(height: 20),
+
                 ElevatedButton(
-                  onPressed: _submit,
-                  child: Row(
+                  onPressed: _isLoading ? null : _submit,
+                  child: _isLoading
+                      ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                      : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(
                         _isCreateAccount
-                            ? 'Continue to PMDC Verification'
-                            : 'Log in to Doctor Portal',
+                            ? 'Continue to PMDC upload'
+                            : 'Sign in to Doctor Portal',
                       ),
                       const SizedBox(width: 8),
                       const Icon(Icons.arrow_forward_rounded, size: 18),
                     ],
                   ),
                 ),
+
+                if (!_isCreateAccount) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.softTint,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.verified_outlined,
+                          size: 18,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Seeded doctor: ahmed.raza@homecare.pk / HomeCare123',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: AppColors.ink,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _fillDemoDoctor,
+                          child: const Text(
+                            'Fill',
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -794,92 +547,8 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
   }
 }
 
-class _ForgotPasswordDialog extends StatefulWidget {
-  const _ForgotPasswordDialog({required this.initialEmail});
-
-  final String initialEmail;
-
-  @override
-  State<_ForgotPasswordDialog> createState() => _ForgotPasswordDialogState();
-}
-
-class _ForgotPasswordDialogState extends State<_ForgotPasswordDialog> {
-  final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _emailController;
-
-  @override
-  void initState() {
-    super.initState();
-    _emailController = TextEditingController(text: widget.initialEmail);
-  }
-
-  @override
-  void dispose() {
-    _emailController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppColors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-      ),
-      title: const Text('Reset Doctor Password'),
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Enter your registered doctor email address and we will send password reset instructions.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _emailController,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(
-                hintText: 'doctor@hospital.pk',
-                prefixIcon: Icon(Icons.email_outlined),
-              ),
-              validator: (value) {
-                final email = value?.trim() ?? '';
-                final regex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-                if (!regex.hasMatch(email)) {
-                  return 'Enter a valid email address.';
-                }
-                return null;
-              },
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text(
-            'Cancel',
-            style: TextStyle(color: AppColors.mutedText),
-          ),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(minimumSize: const Size(0, 42)),
-          onPressed: () {
-            if (!(_formKey.currentState?.validate() ?? false)) return;
-            Navigator.of(context).pop(_emailController.text.trim());
-          },
-          child: const Text('Send reset link'),
-        ),
-      ],
-    );
-  }
-}
-
-class _SegmentButton extends StatelessWidget {
-  const _SegmentButton({
+class _DocSegmentButton extends StatelessWidget {
+  const _DocSegmentButton({
     required this.label,
     required this.selected,
     required this.onTap,

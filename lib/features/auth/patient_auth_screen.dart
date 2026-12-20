@@ -2,11 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../app/routes.dart';
 import '../../app/app_state.dart';
+import '../../app/routes.dart';
 import '../../app/theme/app_colors.dart';
 import '../../core/constants/pakistan_cities.dart';
-import '../../shared/models/home_care_models.dart';
 
 class PatientAuthScreen extends StatefulWidget {
   const PatientAuthScreen({super.key});
@@ -37,10 +36,13 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
   bool _obscurePassword = true;
   bool _acceptedTerms = false;
   bool _isOtpStep = false;
+  bool _isLoading = false;
 
   String _selectedCity = PakistanCities.defaultCity;
+  String? _devOtpCode;
   String? _termsError;
   String? _otpError;
+  String? _apiError;
 
   Timer? _resendTimer;
   int _secondsRemaining = 0;
@@ -77,6 +79,18 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
       _usePasswordLogin = false;
       _termsError = null;
       _otpError = null;
+      _apiError = null;
+    });
+  }
+
+  void _fillDemoPatient() {
+    setState(() {
+      _isCreateAccount = false;
+      _phoneController.text = '300 1234567';
+      if (_usePasswordLogin) {
+        _passwordController.text = 'HomeCare123';
+      }
+      _apiError = null;
     });
   }
 
@@ -104,7 +118,9 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
     _otpError = null;
   }
 
-  void _submitForm() {
+  Future<void> _submitForm() async {
+    if (_isLoading) return;
+
     final isValid = _formKey.currentState?.validate() ?? false;
     if (_isCreateAccount && !_acceptedTerms) {
       setState(() {
@@ -112,27 +128,90 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
       });
       return;
     }
-    setState(() => _termsError = null);
+    setState(() {
+      _termsError = null;
+      _apiError = null;
+    });
     if (!isValid) return;
 
-    // Optional password login bypasses OTP
+    final state = HomeCareScope.read(context);
+
+    // Optional password login calls FastAPI directly
     if (!_isCreateAccount && _usePasswordLogin) {
-      _completeAuthentication();
+      setState(() => _isLoading = true);
+      try {
+        await state.loginPatientWithPassword(
+          identifier: _formattedPhone(),
+          password: _passwordController.text,
+        );
+        if (!mounted) return;
+        _resendTimer?.cancel();
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          AppRoutes.patientShell,
+              (_) => false,
+        );
+      } on ApiException catch (e) {
+        if (mounted) setState(() => _apiError = e.message);
+      } finally {
+        if (mounted) setState(() => _isLoading = false);
+      }
       return;
     }
 
-    _clearOtpInputs();
-    setState(() => _isOtpStep = true);
-    _startResendCountdown();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _otpFocusNodes.first.requestFocus();
+    // Request OTP from FastAPI
+    setState(() => _isLoading = true);
+    try {
+      final result = await state.requestPatientOtp(_formattedPhone());
+      if (!mounted) return;
+
+      if (!_isCreateAccount && !result.isExistingUser) {
+        setState(() {
+          _apiError =
+          'No patient account found for ${result.phone}. Switch to "Create account" to sign up.';
+        });
+        return;
+      }
+
+      _clearOtpInputs();
+      setState(() {
+        _devOtpCode = result.devOtp;
+        _isOtpStep = true;
+      });
+      _startResendCountdown();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _otpFocusNodes.first.requestFocus();
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _apiError = e.message);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _resendOtp() async {
+    if (_isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _otpError = null;
     });
+    try {
+      final result = await HomeCareScope.read(
+        context,
+      ).requestPatientOtp(_formattedPhone());
+      if (!mounted) return;
+      _clearOtpInputs();
+      setState(() => _devOtpCode = result.devOtp);
+      _startResendCountdown();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _otpError = e.message);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   void _handleOtpChange(int index, String value) {
     final digits = _digitsOnly(value);
 
-    // Support pasting or typing multiple digits at once
     if (digits.length > 1) {
       for (int i = 0; i < 6; i++) {
         _otpControllers[i].text = i < digits.length ? digits[i] : '';
@@ -163,51 +242,50 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
   }
 
   void _fillDemoOtp() {
-    const demo = '123456';
+    final code = _devOtpCode ?? '123456';
     for (int i = 0; i < 6; i++) {
-      _otpControllers[i].text = demo[i];
+      _otpControllers[i].text = i < code.length ? code[i] : '';
     }
     _otpFocusNodes.last.unfocus();
     setState(() => _otpError = null);
   }
 
-  void _verifyOtp() {
+  Future<void> _verifyOtp() async {
+    if (_isLoading) return;
+
     final code = _otpControllers.map((c) => c.text.trim()).join();
     if (code.length < 6) {
       setState(() => _otpError = 'Please enter all 6 digits.');
       return;
     }
-    if (code != '123456') {
-      setState(
-            () => _otpError = 'Invalid code. Enter 123456 for demo verification.',
+
+    setState(() {
+      _isLoading = true;
+      _otpError = null;
+    });
+
+    try {
+      final password = _passwordController.text.trim();
+      await HomeCareScope.read(context).verifyPatientOtp(
+        phone: _formattedPhone(),
+        code: code,
+        fullName: _isCreateAccount ? _nameController.text.trim() : null,
+        email: _isCreateAccount ? _emailController.text.trim() : null,
+        city: _isCreateAccount ? _selectedCity : null,
+        optionalPassword:
+        _isCreateAccount && password.isNotEmpty ? password : null,
       );
-      return;
+      if (!mounted) return;
+      _resendTimer?.cancel();
+      Navigator.of(context).pushNamedAndRemoveUntil(
+        AppRoutes.patientShell,
+            (_) => false,
+      );
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _otpError = e.message);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
-    _completeAuthentication();
-  }
-
-  void _completeAuthentication() {
-    _resendTimer?.cancel();
-
-    final enteredName = _nameController.text.trim();
-    final enteredEmail = _emailController.text.trim().toLowerCase();
-
-    final profile = PatientProfile(
-      id: 'pat_001',
-      name: enteredName.isNotEmpty ? enteredName : 'Ali Khan',
-      phone: _formattedPhone(),
-      email: enteredEmail.isNotEmpty ? enteredEmail : 'ali.khan@example.com',
-      city: _selectedCity,
-      hasOptionalPassword: _isCreateAccount
-          ? _passwordController.text.trim().isNotEmpty
-          : _usePasswordLogin,
-    );
-    HomeCareScope.read(context).signInPatient(profile);
-    Navigator.of(context).pushNamedAndRemoveUntil(
-      AppRoutes.patientShell,
-          (_) => false,
-      arguments: profile,
-    );
   }
 
   Future<void> _openCityPicker() async {
@@ -308,7 +386,7 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
           ),
           title: const Text('Terms & Privacy Policy'),
           content: const Text(
-            'Placeholder policy for Home Care prototype:\n\n'
+            'Home Care patient policy:\n\n'
                 '• Patient registration is always free.\n'
                 '• Your email address is used to send appointment reminder emails.\n'
                 '• You only pay after a doctor approves your clinic visit request.\n'
@@ -341,7 +419,9 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
         titleSpacing: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () {
+          onPressed: _isLoading
+              ? null
+              : () {
             if (_isOtpStep) {
               _resendTimer?.cancel();
               setState(() => _isOtpStep = false);
@@ -358,7 +438,8 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-          child: _isOtpStep ? _buildOtpView(textTheme) : _buildFormView(textTheme),
+          child:
+          _isOtpStep ? _buildOtpView(textTheme) : _buildFormView(textTheme),
         ),
       ),
     );
@@ -370,7 +451,6 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Segmented toggle: Log in / Create account
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
@@ -410,7 +490,27 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
                 : 'Enter your Pakistan mobile number to continue with OTP or optional password.',
             style: textTheme.bodyMedium?.copyWith(color: AppColors.mutedText),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
+
+          if (_apiError != null) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFAF0EC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.formError),
+              ),
+              child: Text(
+                _apiError!,
+                style: const TextStyle(
+                  color: AppColors.formError,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
 
           if (_isCreateAccount) ...[
             Text('Full name', style: textTheme.labelLarge),
@@ -550,7 +650,6 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
             ),
             const SizedBox(height: 14),
 
-            // Terms checkbox
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -633,7 +732,10 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
               alignment: Alignment.centerRight,
               child: TextButton(
                 onPressed: () {
-                  setState(() => _usePasswordLogin = !_usePasswordLogin);
+                  setState(() {
+                    _usePasswordLogin = !_usePasswordLogin;
+                    _apiError = null;
+                  });
                 },
                 child: Text(
                   _usePasswordLogin
@@ -650,8 +752,17 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
 
           const SizedBox(height: 18),
           ElevatedButton(
-            onPressed: _submitForm,
-            child: Row(
+            onPressed: _isLoading ? null : _submitForm,
+            child: _isLoading
+                ? const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: Colors.white,
+              ),
+            )
+                : Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text(
@@ -664,31 +775,44 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.softTint,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.info_outline_rounded,
-                  size: 18,
-                  color: AppColors.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Demo mode: SMS OTP is simulated. Use code 123456 on the next step.',
-                    style: textTheme.bodySmall?.copyWith(color: AppColors.ink),
+
+          if (!_isCreateAccount) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.softTint,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: AppColors.primary,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Seeded patient: +92 300 1234567 (OTP 123456 or HomeCare123)',
+                      style: textTheme.bodySmall?.copyWith(color: AppColors.ink),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _fillDemoPatient,
+                    child: const Text(
+                      'Fill',
+                      style: TextStyle(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -706,48 +830,48 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
         ),
         const SizedBox(height: 16),
 
-        // Demo OTP callout with quick auto-fill button
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: AppColors.pendingBg,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.key_rounded,
-                size: 18,
-                color: AppColors.pendingText,
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Demo OTP: 123456',
-                  style: TextStyle(
-                    color: AppColors.pendingText,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+        if (_devOtpCode != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.pendingBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.key_rounded,
+                  size: 18,
+                  color: AppColors.pendingText,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Dev OTP from server: $_devOtpCode',
+                    style: const TextStyle(
+                      color: AppColors.pendingText,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-              TextButton(
-                onPressed: _fillDemoOtp,
-                child: const Text(
-                  'Auto-fill',
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w700,
+                TextButton(
+                  onPressed: _fillDemoOtp,
+                  child: const Text(
+                    'Auto-fill',
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 22),
+          const SizedBox(height: 22),
+        ],
 
-        // 6-box OTP entry row
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: List.generate(6, (index) {
@@ -775,15 +899,24 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
             style: const TextStyle(
               color: AppColors.formError,
               fontSize: 13,
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
 
         const SizedBox(height: 24),
         ElevatedButton(
-          onPressed: _verifyOtp,
-          child: const Row(
+          onPressed: _isLoading ? null : _verifyOtp,
+          child: _isLoading
+              ? const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.2,
+              color: Colors.white,
+            ),
+          )
+              : const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text('Verify & continue'),
@@ -798,7 +931,9 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             TextButton(
-              onPressed: () {
+              onPressed: _isLoading
+                  ? null
+                  : () {
                 _resendTimer?.cancel();
                 setState(() => _isOtpStep = false);
               },
@@ -808,12 +943,8 @@ class _PatientAuthScreenState extends State<PatientAuthScreen> {
               ),
             ),
             TextButton(
-              onPressed: _secondsRemaining == 0
-                  ? () {
-                _clearOtpInputs();
-                _startResendCountdown();
-              }
-                  : null,
+              onPressed:
+              (_secondsRemaining == 0 && !_isLoading) ? _resendOtp : null,
               child: Text(
                 _secondsRemaining > 0
                     ? 'Resend in ${_secondsRemaining}s'

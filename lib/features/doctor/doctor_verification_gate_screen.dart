@@ -18,324 +18,299 @@ class _DoctorVerificationGateScreenState
   static const Color _dangerBg = Color(0xFFFAF0EC);
   static const Color _dangerText = Color(0xFF996052);
 
-  VerificationStatus _status = VerificationStatus.pendingReview;
+  bool _isRefreshing = false;
+  String? _statusMessage;
 
-  void _setDemoStatus(VerificationStatus nextStatus) {
-    final state = HomeCareScope.read(context);
-    final current = state.currentDoctor;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshStatus(silent: true);
+    });
+  }
 
-    setState(() => _status = nextStatus);
+  Future<void> _refreshStatus({bool silent = false}) async {
+    if (_isRefreshing) return;
 
-    if (current != null) {
-      state.updateDoctorProfile(
-        DoctorProfile(
-          id: current.id,
-          name: current.name,
-          email: current.email,
-          phone: current.phone,
-          pmdcNumber: current.pmdcNumber,
-          specialty: current.specialty,
-          title: current.title,
-          qualification: current.qualification,
-          experienceYears: current.experienceYears,
-          rating: current.rating,
-          reviewCount: current.reviewCount,
-          city: current.city,
-          baseFeePkr: current.baseFeePkr,
-          availabilityLabel: current.availabilityLabel,
-          photoUrl: current.photoUrl,
-          verificationStatus: nextStatus,
-          rejectionReason: nextStatus == VerificationStatus.rejected
-              ? 'PMDC license certificate image was blurry. Please upload a clearer scan.'
-              : null,
-          registrationFeePaid: true,
-          registrationFeeRefunded: nextStatus == VerificationStatus.rejected,
-          acceptingBookings: nextStatus == VerificationStatus.approved,
-          clinics: current.clinics,
-        ),
-      );
+    setState(() {
+      _isRefreshing = true;
+      if (!silent) _statusMessage = null;
+    });
+
+    try {
+      final result = await HomeCareScope.read(
+        context,
+      ).refreshVerificationStatusLive();
+      if (!mounted || result == null) return;
+
+      if (!silent) {
+        setState(() {
+          switch (result.status) {
+            case VerificationStatus.approved:
+              _statusMessage =
+              'Approved! Your PMDC profile is now live to patients.';
+              break;
+            case VerificationStatus.rejected:
+              _statusMessage =
+              'Verification was rejected. Review the reason below to resubmit.';
+              break;
+            case VerificationStatus.pendingReview:
+              _statusMessage =
+              'Still pending admin review. Check back shortly.';
+              break;
+          }
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted && !silent) {
+        setState(() => _statusMessage = e.message);
+      }
+    } finally {
+      if (mounted) setState(() => _isRefreshing = false);
     }
+  }
+
+  void _signOut() {
+    final state = HomeCareScope.read(context);
+    Navigator.of(context).pushNamedAndRemoveUntil(
+      AppRoutes.welcome,
+          (_) => false,
+    );
+    state.signOutDoctor();
   }
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final doctor = HomeCareScope.of(context).currentDoctor;
+    final status =
+        doctor?.verificationStatus ?? VerificationStatus.pendingReview;
+    final canPop = Navigator.of(context).canPop();
 
-    final (badgeBg, badgeFg, badgeText, icon, heading, subtitle) =
-    switch (_status) {
-      VerificationStatus.pendingReview => (
-      AppColors.pendingBg,
-      AppColors.pendingText,
-      'Pending Review',
-      Icons.hourglass_top_rounded,
-      'Verification in progress',
-      'Our team is reviewing your PMDC license and CNIC. Your profile stays hidden from patients until approved.',
+    final ({
+    Color bg,
+    Color fg,
+    IconData icon,
+    String badge,
+    String title,
+    String description,
+    }) config = switch (status) {
+      VerificationStatus.approved => (
+      bg: AppColors.softTint,
+      fg: AppColors.primary,
+      icon: Icons.verified_rounded,
+      badge: 'PMDC Verified · Live',
+      title: 'Your profile is approved!',
+      description:
+      'Patients across Pakistan can now find you in search, view your hospital clinics, and request appointments.',
       ),
       VerificationStatus.rejected => (
-      _dangerBg,
-      _dangerText,
-      'Rejected · Refund Eligible',
-      Icons.error_outline_rounded,
-      'Verification needs updates',
-      'PMDC license certificate image was blurry. Please resubmit a clearer scan. Your PKR 5,000 fee is refundable on rejection.',
+      bg: _dangerBg,
+      fg: _dangerText,
+      icon: Icons.error_outline_rounded,
+      badge: 'Action Required · Rejected',
+      title: 'Verification needs updates',
+      description: doctor?.rejectionReason ??
+          'Your PMDC documents could not be verified. Please re-upload clear scans to resubmit.',
       ),
-      VerificationStatus.approved => (
-      AppColors.softTint,
-      AppColors.primary,
-      'Approved · Live',
-      Icons.verified_rounded,
-      'You are PMDC Verified!',
-      'Welcome to Home Care. Your doctor portal is now unlocked so you can add hospital schedules and start accepting patient visits.',
+      VerificationStatus.pendingReview => (
+      bg: AppColors.pendingBg,
+      fg: AppColors.pendingText,
+      icon: Icons.hourglass_top_rounded,
+      badge: 'Pending Admin Review',
+      title: 'Credentials under review',
+      description:
+      'Our verification team is reviewing your PMDC license and CNIC. Your profile stays hidden from patient search until approved.',
       ),
     };
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: const Text('Verification Status'),
+        titleSpacing: canPop ? 0 : 20,
+        title: Text(
+          'Verification Status',
+          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
         actions: [
-          TextButton(
-            onPressed: () {
-              final state = HomeCareScope.read(context);
-              Navigator.of(context).pushNamedAndRemoveUntil(
-                AppRoutes.welcome,
-                    (_) => false,
-              );
-              state.signOutDoctor();
-            },
-            child: const Text(
-              'Log out',
-              style: TextStyle(color: AppColors.mutedText),
-            ),
+          IconButton(
+            tooltip: 'Refresh status',
+            onPressed: _isRefreshing ? null : () => _refreshStatus(),
+            icon: _isRefreshing
+                ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+                : const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Demo state switcher (Pending / Rejected / Approved)
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: AppColors.softTint,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.only(left: 8, bottom: 6, top: 2),
-                      child: Text(
-                        'Demo preview: switch verification state',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.mutedText,
-                        ),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _StateSwitchBtn(
-                            label: 'Pending',
-                            selected:
-                            _status == VerificationStatus.pendingReview,
-                            onTap: () => _setDemoStatus(
-                              VerificationStatus.pendingReview,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: _StateSwitchBtn(
-                            label: 'Rejected',
-                            selected: _status == VerificationStatus.rejected,
-                            onTap: () =>
-                                _setDemoStatus(VerificationStatus.rejected),
-                          ),
-                        ),
-                        Expanded(
-                          child: _StateSwitchBtn(
-                            label: 'Approved',
-                            selected: _status == VerificationStatus.approved,
-                            onTap: () =>
-                                _setDemoStatus(VerificationStatus.approved),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-
-              // Status hero icon + badge
-              Center(
-                child: Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(icon, color: badgeFg, size: 36),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    badgeText,
-                    style: TextStyle(
-                      color: badgeFg,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                heading,
-                style: textTheme.headlineMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                subtitle,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: AppColors.mutedText,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 22),
-
-              // Submission summary card
+              // Main 3-state status card
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(20),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Application summary', style: textTheme.titleSmall),
-                      const SizedBox(height: 10),
-                      _SummaryRow(
-                        label: 'Doctor',
-                        value: doctor?.name ?? 'Dr. New Applicant',
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: config.bg,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Icon(config.icon, color: config.fg, size: 30),
                       ),
-                      _SummaryRow(
-                        label: 'PMDC #',
-                        value: doctor?.pmdcNumber ?? '-',
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: config.bg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          config.badge,
+                          style: TextStyle(
+                            color: config.fg,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
-                      _SummaryRow(
-                        label: 'Documents',
-                        value: 'PMDC License, CNIC (Front & Back)',
-                      ),
-                      _SummaryRow(
-                        label: 'PKR 5,000 Fee',
-                        value: _status == VerificationStatus.rejected
-                            ? 'Paid · Refund initiated'
-                            : 'Paid (one-time)',
+                      const SizedBox(height: 12),
+                      Text(config.title, style: textTheme.headlineMedium),
+                      const SizedBox(height: 8),
+                      Text(
+                        config.description,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: AppColors.mutedText,
+                          height: 1.45,
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
 
-              if (_status == VerificationStatus.rejected)
-                ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(context).pushNamed(
-                      AppRoutes.doctorVerificationUpload,
-                    );
-                  },
-                  child: const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text('Resubmit Documents'),
-                      SizedBox(width: 8),
-                      Icon(Icons.upload_file_rounded, size: 18),
-                    ],
+              // Doctor credentials & PKR 5,000 fee summary
+              if (doctor != null)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Submitted Details', style: textTheme.titleSmall),
+                        const SizedBox(height: 12),
+                        _SummaryRow(label: 'Doctor', value: doctor.name),
+                        _SummaryRow(
+                          label: 'PMDC Number',
+                          value: doctor.pmdcNumber,
+                        ),
+                        _SummaryRow(
+                          label: 'Specialty',
+                          value: '${doctor.specialty} · ${doctor.city}',
+                        ),
+                        _SummaryRow(
+                          label: 'Registration Fee',
+                          value: doctor.registrationFeeRefunded
+                              ? 'PKR 5,000 · Refund initiated'
+                              : doctor.registrationFeePaid
+                              ? 'PKR 5,000 · Paid (refundable if rejected)'
+                              : 'Unpaid',
+                        ),
+                      ],
+                    ),
                   ),
-                )
-              else if (_status == VerificationStatus.approved)
-                ElevatedButton(
+                ),
+
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.softTint,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    _statusMessage!,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: AppColors.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+
+              // Primary CTA per verification state
+              if (status == VerificationStatus.approved) ...[
+                ElevatedButton.icon(
                   onPressed: () {
                     Navigator.of(context).pushNamedAndRemoveUntil(
                       AppRoutes.doctorShell,
                           (_) => false,
                     );
                   },
-                  child: const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text('Enter Doctor Portal'),
-                      SizedBox(width: 8),
-                      Icon(Icons.arrow_forward_rounded, size: 18),
-                    ],
-                  ),
-                )
-              else
-                OutlinedButton(
+                  icon: const Icon(Icons.dashboard_rounded, size: 18),
+                  label: const Text('Open Doctor Portal'),
+                ),
+              ] else if (status == VerificationStatus.rejected) ...[
+                ElevatedButton.icon(
                   onPressed: () {
                     Navigator.of(context).pushNamed(
                       AppRoutes.doctorVerificationUpload,
                     );
                   },
-                  child: const Text('View / Update Uploaded Documents'),
+                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                  label: const Text('Re-upload Documents & Resubmit'),
                 ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _isRefreshing ? null : () => _refreshStatus(),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Check Verification Status'),
+                ),
+              ] else ...[
+                ElevatedButton.icon(
+                  onPressed: _isRefreshing ? null : () => _refreshStatus(),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(
+                    _isRefreshing ? 'Checking...' : 'Check Verification Status',
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: _signOut,
+                icon: const Icon(
+                  Icons.logout_rounded,
+                  size: 18,
+                  color: _dangerText,
+                ),
+                label: const Text(
+                  'Log Out',
+                  style: TextStyle(
+                    color: _dangerText,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _StateSwitchBtn extends StatelessWidget {
-  const _StateSwitchBtn({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? AppColors.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: selected ? Colors.white : AppColors.ink,
           ),
         ),
       ),
@@ -360,11 +335,8 @@ class _SummaryRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 112,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            width: 124,
+            child: Text(label, style: Theme.of(context).textTheme.bodySmall),
           ),
           Expanded(
             child: Text(

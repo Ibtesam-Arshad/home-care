@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_state.dart';
 import '../../app/routes.dart';
 import '../../app/theme/app_colors.dart';
+import '../../shared/models/home_care_models.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -13,10 +15,27 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen> {
   bool _hasNavigated = false;
 
-  void _goToWelcome() {
+  void _goNext() {
     if (_hasNavigated || !mounted) return;
     _hasNavigated = true;
-    Navigator.of(context).pushReplacementNamed(AppRoutes.welcome);
+
+    final state = HomeCareScope.read(context);
+    String targetRoute = AppRoutes.welcome;
+
+    if (state.currentPatient != null) {
+      targetRoute = AppRoutes.patientShell;
+    } else if (state.currentDoctor != null) {
+      final doc = state.currentDoctor!;
+      if (doc.verificationStatus == VerificationStatus.approved) {
+        targetRoute = AppRoutes.doctorShell;
+      } else if (!doc.registrationFeePaid) {
+        targetRoute = AppRoutes.doctorVerificationUpload;
+      } else {
+        targetRoute = AppRoutes.doctorVerificationGate;
+      }
+    }
+
+    Navigator.of(context).pushReplacementNamed(targetRoute);
   }
 
   @override
@@ -30,11 +49,10 @@ class _SplashScreenState extends State<SplashScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           child: Column(
             children: [
-              // Top-right Skip button
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: _goToWelcome,
+                  onPressed: _goNext,
                   child: const Text(
                     'Skip',
                     style: TextStyle(
@@ -45,7 +63,6 @@ class _SplashScreenState extends State<SplashScreen> {
                 ),
               ),
               const Spacer(),
-              // Concentric orbit rings + house-plus brand mark
               SizedBox(
                 width: 190,
                 height: 190,
@@ -112,7 +129,6 @@ class _SplashScreenState extends State<SplashScreen> {
                 ),
               ),
               const SizedBox(height: 28),
-              // Wordmark: homecare.
               Text.rich(
                 TextSpan(
                   text: 'homecare',
@@ -136,13 +152,12 @@ class _SplashScreenState extends State<SplashScreen> {
                 ),
               ),
               const Spacer(),
-              // 2.3s animated progress bar
               SizedBox(
                 width: 180,
                 child: TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: 0, end: 1),
                   duration: const Duration(milliseconds: 2300),
-                  onEnd: _goToWelcome,
+                  onEnd: _goNext,
                   builder: (context, value, _) {
                     return ClipRRect(
                       borderRadius: BorderRadius.circular(999),

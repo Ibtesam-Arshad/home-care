@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
@@ -22,6 +24,9 @@ class _DoctorVerificationUploadScreenState
   String? _cnicFrontName;
   String? _cnicBackName;
   String? _degreeDocName;
+
+  String? _uploadingType;
+  bool _isSubmittingFee = false;
   String? _errorText;
 
   int _selectedPaymentMethod = 0;
@@ -32,33 +37,118 @@ class _DoctorVerificationUploadScreenState
     ('Bank Transfer', Icons.account_balance_outlined),
   ];
 
-  bool get _requiredDocsReady =>
-      _pmdcDocName != null && _cnicFrontName != null && _cnicBackName != null;
-
-  void _simulatePickDoc(String type) {
-    setState(() {
-      _errorText = null;
-      switch (type) {
-        case 'pmdc':
-          _pmdcDocName = 'PMDC_License_Certificate.pdf (1.2 MB)';
-          break;
-        case 'cnic_front':
-          _cnicFrontName = 'CNIC_Front.jpg (840 KB)';
-          break;
-        case 'cnic_back':
-          _cnicBackName = 'CNIC_Back.jpg (790 KB)';
-          break;
-        case 'degree':
-          _degreeDocName = 'MBBS_Degree.pdf (1.5 MB)';
-          break;
-      }
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncExistingUploadStatus();
     });
   }
 
-  void _removeDoc(String type) {
+  Future<void> _syncExistingUploadStatus() async {
+    final state = HomeCareScope.read(context);
+    if (!state.isAuthenticatedLive) return;
+
+    try {
+      final status = await state.refreshVerificationStatusLive();
+      if (!mounted || status == null) return;
+
+      setState(() {
+        if (!status.missingRequiredDocs.contains('pmdc_license')) {
+          _pmdcDocName ??= 'PMDC License (uploaded on server)';
+        }
+        if (!status.missingRequiredDocs.contains('cnic_front')) {
+          _cnicFrontName ??= 'CNIC Front (uploaded on server)';
+        }
+        if (!status.missingRequiredDocs.contains('cnic_back')) {
+          _cnicBackName ??= 'CNIC Back (uploaded on server)';
+        }
+      });
+    } catch (_) {
+      // Keep local form state if status check fails silently
+    }
+  }
+
+  bool get _requiredDocsReady =>
+      _pmdcDocName != null && _cnicFrontName != null && _cnicBackName != null;
+
+  ({String fileName, List<int> bytes}) _samplePayloadFor(String docType) {
+    final stamp = DateTime.now().toIso8601String();
+    switch (docType) {
+      case 'pmdc_license':
+        return (
+        fileName: 'PMDC_License_Certificate.pdf',
+        bytes: utf8.encode('%PDF-1.4\n% Home Care PMDC License ($stamp)\n%%EOF'),
+        );
+      case 'cnic_front':
+        return (
+        fileName: 'CNIC_Front.png',
+        bytes: const [
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        ],
+        );
+      case 'cnic_back':
+        return (
+        fileName: 'CNIC_Back.png',
+        bytes: const [
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        ],
+        );
+      default:
+        return (
+        fileName: 'MBBS_Degree_Certificate.pdf',
+        bytes: utf8.encode('%PDF-1.4\n% Home Care Degree Certificate ($stamp)\n%%EOF'),
+        );
+    }
+  }
+
+  Future<void> _uploadDoc(String docType) async {
+    if (_uploadingType != null || _isSubmittingFee) return;
+
+    final payload = _samplePayloadFor(docType);
     setState(() {
-      switch (type) {
-        case 'pmdc':
+      _uploadingType = docType;
+      _errorText = null;
+    });
+
+    try {
+      final state = HomeCareScope.read(context);
+      await state.uploadVerificationDocumentLive(
+        docType: docType,
+        fileName: payload.fileName,
+        bytes: payload.bytes,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        switch (docType) {
+          case 'pmdc_license':
+            _pmdcDocName = '${payload.fileName} · Uploaded';
+            break;
+          case 'cnic_front':
+            _cnicFrontName = '${payload.fileName} · Uploaded';
+            break;
+          case 'cnic_back':
+            _cnicBackName = '${payload.fileName} · Uploaded';
+            break;
+          case 'degree_certificate':
+            _degreeDocName = '${payload.fileName} · Uploaded';
+            break;
+        }
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _errorText = e.message);
+    } finally {
+      if (mounted) setState(() => _uploadingType = null);
+    }
+  }
+
+  void _removeDocLocal(String docType) {
+    setState(() {
+      switch (docType) {
+        case 'pmdc_license':
           _pmdcDocName = null;
           break;
         case 'cnic_front':
@@ -67,7 +157,7 @@ class _DoctorVerificationUploadScreenState
         case 'cnic_back':
           _cnicBackName = null;
           break;
-        case 'degree':
+        case 'degree_certificate':
           _degreeDocName = null;
           break;
       }
@@ -82,73 +172,102 @@ class _DoctorVerificationUploadScreenState
       });
       return;
     }
+
+    final doctor = HomeCareScope.read(context).currentDoctor;
+    // If resubmitting after a rejection where fee wasn't refunded, jump to status gate
+    if (doctor != null &&
+        doctor.registrationFeePaid &&
+        !doctor.registrationFeeRefunded &&
+        doctor.verificationStatus != VerificationStatus.rejected) {
+      Navigator.of(context).pushNamedAndRemoveUntil(
+        AppRoutes.doctorVerificationGate,
+            (_) => false,
+      );
+      return;
+    }
+
     setState(() {
       _errorText = null;
       _step = 1;
     });
   }
 
-  void _completeFeeAndSubmit() {
-    final state = HomeCareScope.read(context);
-    final current = state.currentDoctor;
+  Future<void> _completeFeeAndSubmit() async {
+    if (_isSubmittingFee) return;
 
-    if (current != null) {
-      state.updateDoctorProfile(
-        DoctorProfile(
-          id: current.id,
-          name: current.name,
-          email: current.email,
-          phone: current.phone,
-          pmdcNumber: current.pmdcNumber,
-          specialty: current.specialty,
-          title: current.title,
-          qualification: current.qualification,
-          experienceYears: current.experienceYears,
-          rating: current.rating,
-          reviewCount: current.reviewCount,
-          city: current.city,
-          baseFeePkr: current.baseFeePkr,
-          availabilityLabel: current.availabilityLabel,
-          photoUrl: current.photoUrl,
-          verificationStatus: VerificationStatus.pendingReview,
-          rejectionReason: null,
-          registrationFeePaid: true,
-          registrationFeeRefunded: false,
-          acceptingBookings: false,
-          clinics: current.clinics,
-        ),
+    setState(() {
+      _isSubmittingFee = true;
+      _errorText = null;
+    });
+
+    try {
+      final method = _paymentMethods[_selectedPaymentMethod].$1;
+      await HomeCareScope.read(context).payRegistrationFeeLive(method);
+      if (!mounted) return;
+
+      Navigator.of(context).pushNamedAndRemoveUntil(
+        AppRoutes.doctorVerificationGate,
+            (_) => false,
       );
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _errorText = e.message);
+    } finally {
+      if (mounted) setState(() => _isSubmittingFee = false);
     }
+  }
 
+  void _signOut() {
+    final state = HomeCareScope.read(context);
     Navigator.of(context).pushNamedAndRemoveUntil(
-      AppRoutes.doctorVerificationGate,
+      AppRoutes.welcome,
           (_) => false,
     );
+    state.signOutDoctor();
   }
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final doctor = HomeCareScope.of(context).currentDoctor;
+    final canPop = Navigator.of(context).canPop();
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        titleSpacing: 0,
-        leading: IconButton(
+        titleSpacing: canPop || _step == 1 ? 0 : 20,
+        leading: (_step == 1 || canPop)
+            ? IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () {
+          onPressed: _isSubmittingFee
+              ? null
+              : () {
             if (_step == 1) {
-              setState(() => _step = 0);
+              setState(() {
+                _step = 0;
+                _errorText = null;
+              });
             } else {
               Navigator.of(context).pop();
             }
           },
-        ),
+        )
+            : null,
         title: Text(
           _step == 0 ? 'PMDC Verification' : 'Registration Fee',
           style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
         ),
+        actions: [
+          TextButton(
+            onPressed: _isSubmittingFee ? null : _signOut,
+            child: const Text(
+              'Log out',
+              style: TextStyle(
+                color: AppColors.mutedText,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -156,7 +275,6 @@ class _DoctorVerificationUploadScreenState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 2-step progress indicator
               Row(
                 children: [
                   Expanded(
@@ -197,8 +315,8 @@ class _DoctorVerificationUploadScreenState
         const SizedBox(height: 6),
         Text(
           doctor != null
-              ? 'PMDC #${doctor.pmdcNumber} · Upload clear photos or PDFs (max 5 MB each). Your profile stays hidden until approved.'
-              : 'Upload clear photos or PDFs (max 5 MB each). Your profile stays hidden until approved.',
+              ? 'PMDC #${doctor.pmdcNumber} · Upload clear PDF, JPG, or PNG files (max 5 MB each). Your profile stays hidden until approved.'
+              : 'Upload clear PDF, JPG, or PNG files (max 5 MB each). Your profile stays hidden until approved.',
           style: textTheme.bodyMedium?.copyWith(color: AppColors.mutedText),
         ),
         const SizedBox(height: 18),
@@ -208,8 +326,9 @@ class _DoctorVerificationUploadScreenState
           subtitle: 'Required · PDF, JPG, or PNG (max 5 MB)',
           fileName: _pmdcDocName,
           requiredDoc: true,
-          onUpload: () => _simulatePickDoc('pmdc'),
-          onRemove: () => _removeDoc('pmdc'),
+          isUploading: _uploadingType == 'pmdc_license',
+          onUpload: () => _uploadDoc('pmdc_license'),
+          onRemove: () => _removeDocLocal('pmdc_license'),
         ),
         const SizedBox(height: 12),
 
@@ -218,8 +337,9 @@ class _DoctorVerificationUploadScreenState
           subtitle: 'Required · Must match your registered name',
           fileName: _cnicFrontName,
           requiredDoc: true,
-          onUpload: () => _simulatePickDoc('cnic_front'),
-          onRemove: () => _removeDoc('cnic_front'),
+          isUploading: _uploadingType == 'cnic_front',
+          onUpload: () => _uploadDoc('cnic_front'),
+          onRemove: () => _removeDocLocal('cnic_front'),
         ),
         const SizedBox(height: 12),
 
@@ -228,8 +348,9 @@ class _DoctorVerificationUploadScreenState
           subtitle: 'Required · Clear, readable edges',
           fileName: _cnicBackName,
           requiredDoc: true,
-          onUpload: () => _simulatePickDoc('cnic_back'),
-          onRemove: () => _removeDoc('cnic_back'),
+          isUploading: _uploadingType == 'cnic_back',
+          onUpload: () => _uploadDoc('cnic_back'),
+          onRemove: () => _removeDocLocal('cnic_back'),
         ),
         const SizedBox(height: 12),
 
@@ -238,8 +359,9 @@ class _DoctorVerificationUploadScreenState
           subtitle: 'Optional · Helps speed up verification',
           fileName: _degreeDocName,
           requiredDoc: false,
-          onUpload: () => _simulatePickDoc('degree'),
-          onRemove: () => _removeDoc('degree'),
+          isUploading: _uploadingType == 'degree_certificate',
+          onUpload: () => _uploadDoc('degree_certificate'),
+          onRemove: () => _removeDocLocal('degree_certificate'),
         ),
 
         if (_errorText != null) ...[
@@ -249,14 +371,14 @@ class _DoctorVerificationUploadScreenState
             style: const TextStyle(
               color: AppColors.formError,
               fontSize: 13,
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
 
         const SizedBox(height: 22),
         ElevatedButton(
-          onPressed: _continueToFee,
+          onPressed: _uploadingType != null ? null : _continueToFee,
           child: const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -282,7 +404,6 @@ class _DoctorVerificationUploadScreenState
         ),
         const SizedBox(height: 18),
 
-        // Fee summary card
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -347,7 +468,7 @@ class _DoctorVerificationUploadScreenState
         ),
         const SizedBox(height: 18),
 
-        Text('Select payment method (demo)', style: textTheme.titleSmall),
+        Text('Select payment method', style: textTheme.titleSmall),
         const SizedBox(height: 10),
         ...List.generate(_paymentMethods.length, (index) {
           final (label, icon) = _paymentMethods[index];
@@ -356,7 +477,9 @@ class _DoctorVerificationUploadScreenState
             padding: const EdgeInsets.only(bottom: 10),
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
-              onTap: () => setState(() => _selectedPaymentMethod = index),
+              onTap: _isSubmittingFee
+                  ? null
+                  : () => setState(() => _selectedPaymentMethod = index),
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -375,10 +498,7 @@ class _DoctorVerificationUploadScreenState
                     Icon(icon, size: 20, color: AppColors.primary),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        label,
-                        style: textTheme.labelLarge,
-                      ),
+                      child: Text(label, style: textTheme.labelLarge),
                     ),
                     Icon(
                       selected
@@ -394,13 +514,34 @@ class _DoctorVerificationUploadScreenState
           );
         }),
 
+        if (_errorText != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _errorText!,
+            style: const TextStyle(
+              color: AppColors.formError,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+
         const SizedBox(height: 14),
         ElevatedButton(
-          onPressed: _completeFeeAndSubmit,
-          child: const Row(
+          onPressed: _isSubmittingFee ? null : _completeFeeAndSubmit,
+          child: _isSubmittingFee
+              ? const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.2,
+              color: Colors.white,
+            ),
+          )
+              : const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text('Pay PKR 5,000 & Submit · Demo'),
+              Text('Pay PKR 5,000 & Submit'),
               SizedBox(width: 8),
               Icon(Icons.check_rounded, size: 18),
             ],
@@ -455,6 +596,7 @@ class _DocUploadCard extends StatelessWidget {
     required this.subtitle,
     required this.fileName,
     required this.requiredDoc,
+    required this.isUploading,
     required this.onUpload,
     required this.onRemove,
   });
@@ -463,6 +605,7 @@ class _DocUploadCard extends StatelessWidget {
   final String subtitle;
   final String? fileName;
   final bool requiredDoc;
+  final bool isUploading;
   final VoidCallback onUpload;
   final VoidCallback onRemove;
 
@@ -486,7 +629,15 @@ class _DocUploadCard extends StatelessWidget {
                   color: uploaded ? AppColors.primary : AppColors.border,
                 ),
               ),
-              child: Icon(
+              child: isUploading
+                  ? const Padding(
+                padding: EdgeInsets.all(11),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppColors.primary,
+                ),
+              )
+                  : Icon(
                 uploaded
                     ? Icons.check_circle_rounded
                     : Icons.upload_file_rounded,
@@ -521,13 +672,14 @@ class _DocUploadCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    uploaded ? fileName! : subtitle,
+                    isUploading
+                        ? 'Uploading to server...'
+                        : (uploaded ? fileName! : subtitle),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.bodySmall?.copyWith(
-                      color: uploaded
-                          ? AppColors.primary
-                          : AppColors.mutedText,
+                      color:
+                      uploaded ? AppColors.primary : AppColors.mutedText,
                       fontWeight: uploaded ? FontWeight.w600 : FontWeight.w400,
                     ),
                   ),
@@ -547,7 +699,7 @@ class _DocUploadCard extends StatelessWidget {
                         vertical: 6,
                       ),
                     ),
-                    onPressed: onUpload,
+                    onPressed: isUploading ? null : onUpload,
                     child: const Text(
                       'Replace',
                       style: TextStyle(
@@ -559,7 +711,7 @@ class _DocUploadCard extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: 'Remove',
-                    onPressed: onRemove,
+                    onPressed: isUploading ? null : onRemove,
                     icon: const Icon(
                       Icons.close_rounded,
                       size: 18,
@@ -574,7 +726,7 @@ class _DocUploadCard extends StatelessWidget {
                   minimumSize: const Size(0, 36),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
-                onPressed: onUpload,
+                onPressed: isUploading ? null : onUpload,
                 child: const Text('Upload'),
               ),
           ],
