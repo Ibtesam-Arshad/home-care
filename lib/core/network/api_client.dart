@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -23,6 +24,9 @@ class ApiClient {
   }) : baseUrl = baseUrl ?? defaultBaseUrl(),
         _http = httpClient ?? http.Client();
 
+  static const Duration requestTimeout = Duration(seconds: 75);
+  static const Duration uploadTimeout = Duration(seconds: 90);
+
   final String baseUrl;
   final http.Client _http;
   String? _accessToken;
@@ -30,9 +34,8 @@ class ApiClient {
   String? get accessToken => _accessToken;
   bool get hasToken => _accessToken != null && _accessToken!.isNotEmpty;
 
-  /// Resolves the local FastAPI URL automatically per platform.
-  /// Override for physical devices or production via:
-  /// flutter run --dart-define=API_BASE_URL=https://api.yourdomain.com
+  /// Reads --dart-define=API_BASE_URL=... at build/run time.
+  /// Falls back to local FastAPI when running without a define.
   static String defaultBaseUrl() {
     const defined = String.fromEnvironment('API_BASE_URL');
     if (defined.isNotEmpty) return defined;
@@ -75,13 +78,19 @@ class ApiClient {
     try {
       final response = await _http
           .get(_uri(path, query), headers: _headers(jsonBody: false))
-          .timeout(const Duration(seconds: 12));
+          .timeout(requestTimeout);
       return _handleResponse(response);
     } on ApiException {
       rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        message:
+        'The server is taking a moment to wake up. Please try again in a few seconds.',
+      );
     } catch (_) {
       throw const ApiException(
-        message: 'Could not reach the Home Care server. Make sure FastAPI is running.',
+        message:
+        'Could not reach the Home Care server. Check your internet connection and try again.',
       );
     }
   }
@@ -97,13 +106,19 @@ class ApiClient {
         headers: _headers(),
         body: body == null ? null : jsonEncode(body),
       )
-          .timeout(const Duration(seconds: 12));
+          .timeout(requestTimeout);
       return _handleResponse(response);
     } on ApiException {
       rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        message:
+        'The server is taking a moment to wake up. Please try again in a few seconds.',
+      );
     } catch (_) {
       throw const ApiException(
-        message: 'Could not reach the Home Care server. Make sure FastAPI is running.',
+        message:
+        'Could not reach the Home Care server. Check your internet connection and try again.',
       );
     }
   }
@@ -119,13 +134,19 @@ class ApiClient {
         headers: _headers(),
         body: body == null ? null : jsonEncode(body),
       )
-          .timeout(const Duration(seconds: 12));
+          .timeout(requestTimeout);
       return _handleResponse(response);
     } on ApiException {
       rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        message:
+        'The server is taking a moment to wake up. Please try again in a few seconds.',
+      );
     } catch (_) {
       throw const ApiException(
-        message: 'Could not reach the Home Care server. Make sure FastAPI is running.',
+        message:
+        'Could not reach the Home Care server. Check your internet connection and try again.',
       );
     }
   }
@@ -134,13 +155,19 @@ class ApiClient {
     try {
       final response = await _http
           .delete(_uri(path), headers: _headers(jsonBody: false))
-          .timeout(const Duration(seconds: 12));
+          .timeout(requestTimeout);
       return _handleResponse(response);
     } on ApiException {
       rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        message:
+        'The server is taking a moment to wake up. Please try again in a few seconds.',
+      );
     } catch (_) {
       throw const ApiException(
-        message: 'Could not reach the Home Care server. Make sure FastAPI is running.',
+        message:
+        'Could not reach the Home Care server. Check your internet connection and try again.',
       );
     }
   }
@@ -162,11 +189,16 @@ class ApiClient {
         http.MultipartFile.fromBytes(fieldName, bytes, filename: fileName),
       );
 
-      final streamed = await request.send().timeout(const Duration(seconds: 20));
+      final streamed = await request.send().timeout(uploadTimeout);
       final response = await http.Response.fromStream(streamed);
       return _handleResponse(response);
     } on ApiException {
       rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        message:
+        'Upload timed out while the server was waking up. Please try again.',
+      );
     } catch (_) {
       throw const ApiException(
         message: 'Document upload failed. Check your connection to the API.',
