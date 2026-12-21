@@ -1,11 +1,15 @@
-import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../app/app_state.dart';
 import '../../app/routes.dart';
 import '../../app/theme/app_colors.dart';
 import '../../shared/models/home_care_models.dart';
+
+enum _PickSource { camera, gallery, file }
 
 class DoctorVerificationUploadScreen extends StatefulWidget {
   const DoctorVerificationUploadScreen({super.key});
@@ -17,6 +21,17 @@ class DoctorVerificationUploadScreen extends StatefulWidget {
 
 class _DoctorVerificationUploadScreenState
     extends State<DoctorVerificationUploadScreen> {
+  static const int _maxFileBytes = 5 * 1024 * 1024; // 5 MB
+  static const Set<String> _allowedExtensions = {
+    '.pdf',
+    '.jpg',
+    '.jpeg',
+    '.png',
+  };
+
+  final ImagePicker _imagePicker = ImagePicker();
+  final Map<String, Uint8List> _previewBytes = {};
+
   // 0 = Document Upload, 1 = One-Time PKR 5,000 Registration Fee
   int _step = 0;
 
@@ -72,69 +87,193 @@ class _DoctorVerificationUploadScreenState
   bool get _requiredDocsReady =>
       _pmdcDocName != null && _cnicFrontName != null && _cnicBackName != null;
 
-  ({String fileName, List<int> bytes}) _samplePayloadFor(String docType) {
-    final stamp = DateTime.now().toIso8601String();
-    switch (docType) {
-      case 'pmdc_license':
-        return (
-        fileName: 'PMDC_License_Certificate.pdf',
-        bytes: utf8.encode('%PDF-1.4\n% Home Care PMDC License ($stamp)\n%%EOF'),
-        );
-      case 'cnic_front':
-        return (
-        fileName: 'CNIC_Front.png',
-        bytes: const [
-          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-        ],
-        );
-      case 'cnic_back':
-        return (
-        fileName: 'CNIC_Back.png',
-        bytes: const [
-          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-        ],
-        );
-      default:
-        return (
-        fileName: 'MBBS_Degree_Certificate.pdf',
-        bytes: utf8.encode('%PDF-1.4\n% Home Care Degree Certificate ($stamp)\n%%EOF'),
-        );
-    }
+  String _extensionOf(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    if (dot == -1 || dot == fileName.length - 1) return '';
+    return fileName.substring(dot).toLowerCase();
   }
 
-  Future<void> _uploadDoc(String docType) async {
+  String _formatSize(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / 1024).round()} KB';
+  }
+
+  Future<void> _chooseAndUploadDoc(String docType, String title) async {
     if (_uploadingType != null || _isSubmittingFee) return;
 
-    final payload = _samplePayloadFor(docType);
+    final source = await showModalBottomSheet<_PickSource>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        final textTheme = Theme.of(context).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Upload $title', style: textTheme.headlineSmall),
+                const SizedBox(height: 4),
+                Text(
+                  'Choose a clear photo or PDF document (max 5 MB).',
+                  style: textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const CircleAvatar(
+                    backgroundColor: AppColors.softTint,
+                    child: Icon(
+                      Icons.camera_alt_outlined,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  title: const Text('Take photo with camera'),
+                  subtitle: const Text('Best for CNIC or printed certificate'),
+                  onTap: () => Navigator.of(context).pop(_PickSource.camera),
+                ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const CircleAvatar(
+                    backgroundColor: AppColors.softTint,
+                    child: Icon(
+                      Icons.photo_library_outlined,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  title: const Text('Choose image from gallery'),
+                  subtitle: const Text('JPG or PNG from your phone'),
+                  onTap: () => Navigator.of(context).pop(_PickSource.gallery),
+                ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const CircleAvatar(
+                    backgroundColor: AppColors.softTint,
+                    child: Icon(
+                      Icons.picture_as_pdf_outlined,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  title: const Text('Browse PDF or image file'),
+                  subtitle: const Text('Pick from Downloads or Drive'),
+                  onTap: () => Navigator.of(context).pop(_PickSource.file),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (source == null || !mounted) return;
+    await _pickAndUpload(docType, source);
+  }
+
+  Future<void> _pickAndUpload(String docType, _PickSource source) async {
+    String? fileName;
+    Uint8List? bytes;
+
+    try {
+      if (source == _PickSource.camera || source == _PickSource.gallery) {
+        final XFile? image = await _imagePicker.pickImage(
+          source: source == _PickSource.camera
+              ? ImageSource.camera
+              : ImageSource.gallery,
+          imageQuality: 85,
+          maxWidth: 2000,
+        );
+        if (image == null) return;
+
+        bytes = await image.readAsBytes();
+        fileName = image.name.trim().isNotEmpty
+            ? image.name.trim()
+            : '${docType}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+
+        if (!_allowedExtensions.contains(_extensionOf(fileName))) {
+          fileName = '$fileName.jpg';
+        }
+      } else {
+        final PlatformFile? picked = await FilePicker.pickFile(
+          type: FileType.custom,
+          allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
+        );
+        if (picked == null) return;
+
+        bytes = await picked.readAsBytes();
+        fileName = picked.name;
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorText = 'Could not read the selected file. Please try again.';
+      });
+      return;
+    }
+
+    if (!mounted) return;
+
+    final ext = _extensionOf(fileName);
+    if (!_allowedExtensions.contains(ext)) {
+      setState(() {
+        _errorText = 'Only PDF, JPG, JPEG, or PNG files are allowed.';
+      });
+      return;
+    }
+
+    if (bytes.isEmpty) {
+      setState(() => _errorText = 'The selected file is empty.');
+      return;
+    }
+
+    if (bytes.length > _maxFileBytes) {
+      setState(() {
+        _errorText =
+        'File is ${_formatSize(bytes!.length)}. Please choose a file under 5 MB.';
+      });
+      return;
+    }
+
     setState(() {
       _uploadingType = docType;
       _errorText = null;
     });
 
     try {
-      final state = HomeCareScope.read(context);
-      await state.uploadVerificationDocumentLive(
+      await HomeCareScope.read(context).uploadVerificationDocumentLive(
         docType: docType,
-        fileName: payload.fileName,
-        bytes: payload.bytes,
+        fileName: fileName,
+        bytes: bytes,
       );
       if (!mounted) return;
 
+      final displayLabel = '$fileName (${_formatSize(bytes.length)}) · Uploaded';
       setState(() {
+        if (ext != '.pdf') {
+          _previewBytes[docType] = bytes!;
+        } else {
+          _previewBytes.remove(docType);
+        }
+
         switch (docType) {
           case 'pmdc_license':
-            _pmdcDocName = '${payload.fileName} · Uploaded';
+            _pmdcDocName = displayLabel;
             break;
           case 'cnic_front':
-            _cnicFrontName = '${payload.fileName} · Uploaded';
+            _cnicFrontName = displayLabel;
             break;
           case 'cnic_back':
-            _cnicBackName = '${payload.fileName} · Uploaded';
+            _cnicBackName = displayLabel;
             break;
           case 'degree_certificate':
-            _degreeDocName = '${payload.fileName} · Uploaded';
+            _degreeDocName = displayLabel;
             break;
         }
       });
@@ -145,8 +284,57 @@ class _DoctorVerificationUploadScreenState
     }
   }
 
+  void _openImagePreview(String title, Uint8List bytes) {
+    showDialog<void>(
+      context: context,
+      builder: (context) {
+        return Dialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 420),
+                    child: InteractiveViewer(
+                      child: Image.memory(bytes, fit: BoxFit.contain),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _removeDocLocal(String docType) {
     setState(() {
+      _previewBytes.remove(docType);
       switch (docType) {
         case 'pmdc_license':
           _pmdcDocName = null;
@@ -174,7 +362,6 @@ class _DoctorVerificationUploadScreenState
     }
 
     final doctor = HomeCareScope.read(context).currentDoctor;
-    // If resubmitting after a rejection where fee wasn't refunded, jump to status gate
     if (doctor != null &&
         doctor.registrationFeePaid &&
         !doctor.registrationFeeRefunded &&
@@ -315,20 +502,28 @@ class _DoctorVerificationUploadScreenState
         const SizedBox(height: 6),
         Text(
           doctor != null
-              ? 'PMDC #${doctor.pmdcNumber} · Upload clear PDF, JPG, or PNG files (max 5 MB each). Your profile stays hidden until approved.'
-              : 'Upload clear PDF, JPG, or PNG files (max 5 MB each). Your profile stays hidden until approved.',
+              ? 'PMDC #${doctor.pmdcNumber} · Take a photo or pick a PDF/image (max 5 MB each). Your profile stays hidden until approved.'
+              : 'Take a photo or pick a PDF/image (max 5 MB each). Your profile stays hidden until approved.',
           style: textTheme.bodyMedium?.copyWith(color: AppColors.mutedText),
         ),
         const SizedBox(height: 18),
 
         _DocUploadCard(
           title: 'PMDC License Certificate',
-          subtitle: 'Required · PDF, JPG, or PNG (max 5 MB)',
+          subtitle: 'Required · Camera, Gallery, or PDF (max 5 MB)',
           fileName: _pmdcDocName,
+          previewBytes: _previewBytes['pmdc_license'],
           requiredDoc: true,
           isUploading: _uploadingType == 'pmdc_license',
-          onUpload: () => _uploadDoc('pmdc_license'),
+          onUpload: () =>
+              _chooseAndUploadDoc('pmdc_license', 'PMDC License Certificate'),
           onRemove: () => _removeDocLocal('pmdc_license'),
+          onPreview: _previewBytes['pmdc_license'] == null
+              ? null
+              : () => _openImagePreview(
+            'PMDC License Certificate',
+            _previewBytes['pmdc_license']!,
+          ),
         ),
         const SizedBox(height: 12),
 
@@ -336,10 +531,17 @@ class _DoctorVerificationUploadScreenState
           title: 'CNIC (Front Side)',
           subtitle: 'Required · Must match your registered name',
           fileName: _cnicFrontName,
+          previewBytes: _previewBytes['cnic_front'],
           requiredDoc: true,
           isUploading: _uploadingType == 'cnic_front',
-          onUpload: () => _uploadDoc('cnic_front'),
+          onUpload: () => _chooseAndUploadDoc('cnic_front', 'CNIC (Front Side)'),
           onRemove: () => _removeDocLocal('cnic_front'),
+          onPreview: _previewBytes['cnic_front'] == null
+              ? null
+              : () => _openImagePreview(
+            'CNIC (Front Side)',
+            _previewBytes['cnic_front']!,
+          ),
         ),
         const SizedBox(height: 12),
 
@@ -347,10 +549,17 @@ class _DoctorVerificationUploadScreenState
           title: 'CNIC (Back Side)',
           subtitle: 'Required · Clear, readable edges',
           fileName: _cnicBackName,
+          previewBytes: _previewBytes['cnic_back'],
           requiredDoc: true,
           isUploading: _uploadingType == 'cnic_back',
-          onUpload: () => _uploadDoc('cnic_back'),
+          onUpload: () => _chooseAndUploadDoc('cnic_back', 'CNIC (Back Side)'),
           onRemove: () => _removeDocLocal('cnic_back'),
+          onPreview: _previewBytes['cnic_back'] == null
+              ? null
+              : () => _openImagePreview(
+            'CNIC (Back Side)',
+            _previewBytes['cnic_back']!,
+          ),
         ),
         const SizedBox(height: 12),
 
@@ -358,10 +567,20 @@ class _DoctorVerificationUploadScreenState
           title: 'Degree / FCPS Certificate',
           subtitle: 'Optional · Helps speed up verification',
           fileName: _degreeDocName,
+          previewBytes: _previewBytes['degree_certificate'],
           requiredDoc: false,
           isUploading: _uploadingType == 'degree_certificate',
-          onUpload: () => _uploadDoc('degree_certificate'),
+          onUpload: () => _chooseAndUploadDoc(
+            'degree_certificate',
+            'Degree / FCPS Certificate',
+          ),
           onRemove: () => _removeDocLocal('degree_certificate'),
+          onPreview: _previewBytes['degree_certificate'] == null
+              ? null
+              : () => _openImagePreview(
+            'Degree / FCPS Certificate',
+            _previewBytes['degree_certificate']!,
+          ),
         ),
 
         if (_errorText != null) ...[
@@ -595,19 +814,23 @@ class _DocUploadCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.fileName,
+    required this.previewBytes,
     required this.requiredDoc,
     required this.isUploading,
     required this.onUpload,
     required this.onRemove,
+    this.onPreview,
   });
 
   final String title;
   final String subtitle;
   final String? fileName;
+  final Uint8List? previewBytes;
   final bool requiredDoc;
   final bool isUploading;
   final VoidCallback onUpload;
   final VoidCallback onRemove;
+  final VoidCallback? onPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -619,30 +842,38 @@ class _DocUploadCard extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         child: Row(
           children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: uploaded ? AppColors.softTint : AppColors.canvas,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: uploaded ? AppColors.primary : AppColors.border,
+            GestureDetector(
+              onTap: onPreview,
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: uploaded ? AppColors.softTint : AppColors.canvas,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: uploaded ? AppColors.primary : AppColors.border,
+                  ),
                 ),
-              ),
-              child: isUploading
-                  ? const Padding(
-                padding: EdgeInsets.all(11),
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppColors.primary,
+                clipBehavior: Clip.antiAlias,
+                child: isUploading
+                    ? const Padding(
+                  padding: EdgeInsets.all(11),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.primary,
+                  ),
+                )
+                    : previewBytes != null
+                    ? Image.memory(previewBytes!, fit: BoxFit.cover)
+                    : Icon(
+                  uploaded
+                      ? Icons.check_circle_rounded
+                      : Icons.upload_file_rounded,
+                  color: uploaded
+                      ? AppColors.primary
+                      : AppColors.mutedText,
+                  size: 22,
                 ),
-              )
-                  : Icon(
-                uploaded
-                    ? Icons.check_circle_rounded
-                    : Icons.upload_file_rounded,
-                color: uploaded ? AppColors.primary : AppColors.mutedText,
-                size: 22,
               ),
             ),
             const SizedBox(width: 12),
