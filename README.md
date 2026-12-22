@@ -1,17 +1,18 @@
-# home_care_flutter
+# Home Care Mobile App (Flutter)
 
-App for patients
+Cross-platform Flutter app for **Home Care**, a Pakistan healthcare appointment platform with separate Patient and PMDC-verified Doctor portals.
 
-## Getting Started
+## Features
+- **Patient Portal (4 Tabs):** Home (40-city searchable Pakistan selector, specialties, featured doctors), Doctor Search & Filters, Multi-Hospital Booking (pay-only-after-approval, 24h auto-expiry, 75%/25% patient cancel split), and Profile (Saved Doctors, optional password, live sync).
+- **Doctor Onboarding & PMDC Gate:** Registration, real Camera/Gallery/PDF upload (`image_picker` + `file_picker`, 5 MB validation) persisted to Neon Object Storage, one-time PKR 5,000 fee (refundable on rejection), and live verification status polling.
+- **Doctor Portal (5 Tabs):** Dashboard, Visits (Approve/Decline/Complete/No-Show/Cancel with 100% patient refund), Multi-Hospital Schedule CRUD, Weekly Earnings & IBAN Payouts (5% commission), and Profile.
 
-This project is a starting point for a Flutter application.
+## Live Cloud Environment
+- **Backend API:** `https://home-care-api-31ja.onrender.com`
+- **API Docs (Swagger):** `https://home-care-api-31ja.onrender.com/docs`
+- **Admin Operations Panel:** `https://home-care-api-31ja.onrender.com/admin`
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Local Setup & Run
+1. Install dependencies:
+   ```powershell
+   flutter pub get
