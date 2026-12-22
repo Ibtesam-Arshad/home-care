@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/theme/app_colors.dart';
+import '../../core/widgets/profile_photo_avatar.dart';
 import '../../shared/models/home_care_models.dart';
 
 class DoctorProfileScreen extends StatefulWidget {
@@ -51,10 +52,9 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
   String? _validationError;
   Appointment? _submittedAppointment;
 
-  HospitalClinic? get _selectedClinic =>
-      widget.doctor.clinics.isNotEmpty
-          ? widget.doctor.clinics[_selectedClinicIndex]
-          : null;
+  HospitalClinic? get _selectedClinic => widget.doctor.clinics.isNotEmpty
+      ? widget.doctor.clinics[_selectedClinicIndex]
+      : null;
 
   @override
   void initState() {
@@ -112,18 +112,6 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
 
   String _formatReadableDate(DateTime date) {
     return '${_weekdayShort(date)}, ${_months[date.month - 1]} ${date.day}';
-  }
-
-  String _initials(String name) {
-    final parts = name
-        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'HC';
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
   }
 
   List<String> _areasOfCare(String specialty) {
@@ -269,25 +257,24 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           SizedBox(
-                            width: 68,
-                            height: 68,
+                            width: 66,
+                            height: 66,
                             child: Stack(
                               children: [
                                 Container(
-                                  width: 66,
-                                  height: 66,
-                                  alignment: Alignment.center,
+                                  padding: const EdgeInsets.all(1.5),
                                   decoration: BoxDecoration(
-                                    color: AppColors.softTint,
-                                    borderRadius: BorderRadius.circular(18),
-                                    border: Border.all(color: AppColors.border),
-                                  ),
-                                  child: Text(
-                                    _initials(doctor.name),
-                                    style: textTheme.headlineSmall?.copyWith(
-                                      color: AppColors.primary,
-                                      fontWeight: FontWeight.w800,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: AppColors.border,
+                                      width: 1.4,
                                     ),
+                                  ),
+                                  child: ProfilePhotoAvatar(
+                                    name: doctor.name,
+                                    photoUrl: doctor.photoUrl,
+                                    radius: 30,
+                                    editable: false,
                                   ),
                                 ),
                                 Positioned(
@@ -301,7 +288,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                       shape: BoxShape.circle,
                                       border: Border.all(
                                         color: Colors.white,
-                                        width: 2,
+                                        width: 1.5,
                                       ),
                                     ),
                                     child: const Icon(

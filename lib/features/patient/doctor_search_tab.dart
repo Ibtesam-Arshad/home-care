@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_state.dart';
 import '../../app/theme/app_colors.dart';
 import '../../core/constants/pakistan_cities.dart';
+import '../../core/widgets/profile_photo_avatar.dart';
 import '../../shared/models/home_care_models.dart';
 
 enum _DoctorSort {
@@ -108,18 +109,6 @@ class _DoctorSearchTabState extends State<DoctorSearchTab> {
       _selectedFee = _FeeFilter.any;
       _selectedAvailability = null;
     });
-  }
-
-  String _initials(String name) {
-    final parts = name
-        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'HC';
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
   }
 
   List<DoctorProfile> _filterAndSort(List<DoctorProfile> allDoctors) {
@@ -301,7 +290,8 @@ class _DoctorSearchTabState extends State<DoctorSearchTab> {
                                 color: AppColors.primary,
                               )
                                   : null,
-                              onTap: () => Navigator.of(context).pop(city),
+                              onTap: () =>
+                                  Navigator.of(context).pop(city),
                             );
                           },
                         ),
@@ -599,7 +589,7 @@ class _DoctorSearchTabState extends State<DoctorSearchTab> {
                 Row(
                   children: [
                     Text(
-                      '${results.length}${results.length == 1 ? 'doctor' : 'doctors'} found',
+                      '${results.length} ${results.length == 1 ? 'doctor' : 'doctors'} found',
                       style: textTheme.labelLarge?.copyWith(
                         color: AppColors.mutedText,
                       ),
@@ -725,30 +715,23 @@ class _DoctorSearchTabState extends State<DoctorSearchTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             SizedBox(
-                              width: 56,
-                              height: 56,
+                              width: 58,
+                              height: 58,
                               child: Stack(
                                 children: [
                                   Container(
-                                    width: 54,
-                                    height: 54,
-                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.all(1),
                                     decoration: BoxDecoration(
-                                      color: AppColors.softTint,
-                                      borderRadius: BorderRadius.circular(
-                                        15,
-                                      ),
+                                      shape: BoxShape.circle,
                                       border: Border.all(
                                         color: AppColors.border,
                                       ),
                                     ),
-                                    child: Text(
-                                      _initials(doctor.name),
-                                      style: textTheme.titleMedium
-                                          ?.copyWith(
-                                        color: AppColors.primary,
-                                        fontWeight: FontWeight.w800,
-                                      ),
+                                    child: ProfilePhotoAvatar(
+                                      name: doctor.name,
+                                      photoUrl: doctor.photoUrl,
+                                      radius: 27,
+                                      editable: false,
                                     ),
                                   ),
                                   Positioned(
@@ -790,7 +773,7 @@ class _DoctorSearchTabState extends State<DoctorSearchTab> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    '${doctor.specialty} ·${doctor.qualification}',
+                                    '${doctor.specialty} · ${doctor.qualification}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: textTheme.bodySmall,
