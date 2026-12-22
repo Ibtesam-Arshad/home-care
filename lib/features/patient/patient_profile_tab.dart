@@ -4,6 +4,7 @@ import '../../app/app_state.dart';
 import '../../app/routes.dart';
 import '../../app/theme/app_colors.dart';
 import '../../core/constants/pakistan_cities.dart';
+import '../../core/widgets/profile_photo_avatar.dart';
 import '../../shared/models/home_care_models.dart';
 
 class PatientProfileTab extends StatelessWidget {
@@ -16,18 +17,6 @@ class PatientProfileTab extends StatelessWidget {
 
   static const Color _dangerBg = Color(0xFFFAF0EC);
   static const Color _dangerText = Color(0xFF996052);
-
-  String _initials(String name) {
-    final parts = name
-        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'HC';
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
-  }
 
   PatientProfile _activeProfile(HomeCareState state) {
     return state.currentPatient ??
@@ -122,22 +111,11 @@ class PatientProfileTab extends StatelessWidget {
                         final doc = saved[index];
                         return ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: Container(
-                            width: 44,
-                            height: 44,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: AppColors.softTint,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.border),
-                            ),
-                            child: Text(
-                              _initials(doc.name),
-                              style: const TextStyle(
-                                color: AppColors.primary,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
+                          leading: ProfilePhotoAvatar(
+                            name: doc.name,
+                            photoUrl: doc.photoUrl,
+                            radius: 22,
+                            editable: false,
                           ),
                           title: Text(
                             doc.name,
@@ -454,66 +432,11 @@ class PatientProfileTab extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        SizedBox(
-                          width: 66,
-                          height: 66,
-                          child: Stack(
-                            children: [
-                              Container(
-                                width: 62,
-                                height: 62,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.softTint,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: AppColors.primary,
-                                    width: 1.6,
-                                  ),
-                                ),
-                                child: Text(
-                                  _initials(profile.name),
-                                  style: textTheme.headlineSmall?.copyWith(
-                                    color: AppColors.primary,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                right: 0,
-                                bottom: 0,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(999),
-                                  onTap: () {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Photo upload (up to 2 MB) will connect to device storage when backend/media is added.',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  child: Container(
-                                    width: 24,
-                                    height: 24,
-                                    decoration: BoxDecoration(
-                                      color: AppColors.primary,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white,
-                                        width: 2,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.add_rounded,
-                                      color: Colors.white,
-                                      size: 14,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                        ProfilePhotoAvatar(
+                          name: profile.name,
+                          photoUrl: profile.photoUrl,
+                          radius: 34,
+                          editable: true,
                         ),
                         const SizedBox(width: 14),
                         Expanded(

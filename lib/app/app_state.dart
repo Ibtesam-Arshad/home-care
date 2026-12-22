@@ -393,7 +393,47 @@ class HomeCareState extends ChangeNotifier {
       bytes: bytes,
     );
   }
+  Future<void> uploadProfilePhotoLive({
+    required String fileName,
+    required List<int> bytes,
+  }) async {
+    final res = await _api.uploadProfilePhoto(
+      fileName: fileName,
+      bytes: bytes,
+    );
+    _applyProfilePhotoResponse(res);
+  }
 
+  Future<void> removeProfilePhotoLive() async {
+    final res = await _api.removeProfilePhoto();
+    _applyProfilePhotoResponse(res);
+  }
+
+  void _applyProfilePhotoResponse(Map<String, dynamic> res) {
+    final role = res['role'] as String?;
+
+    if (role == 'patient' && res['patient'] is Map<String, dynamic>) {
+      _currentPatient = HomeCareApi.parsePatient(
+        res['patient'] as Map<String, dynamic>,
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (role == 'doctor' && res['doctor'] is Map<String, dynamic>) {
+      final updated = HomeCareApi.parseDoctor(
+        res['doctor'] as Map<String, dynamic>,
+        clinicsOverride: _currentDoctor?.clinics ?? const [],
+      );
+      _currentDoctor = updated;
+
+      final idx = _doctors.indexWhere((d) => d.id == updated.id);
+      if (idx != -1) {
+        _doctors[idx] = updated;
+      }
+      notifyListeners();
+    }
+  }
   Future<DoctorProfile> payRegistrationFeeLive(String paymentMethod) async {
     final updated = await _api.payRegistrationFee(
       paymentMethod: paymentMethod,

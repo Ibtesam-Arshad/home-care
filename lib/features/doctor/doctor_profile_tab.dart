@@ -4,6 +4,7 @@ import '../../app/app_state.dart';
 import '../../app/routes.dart';
 import '../../app/theme/app_colors.dart';
 import '../../core/constants/pakistan_cities.dart';
+import '../../core/widgets/profile_photo_avatar.dart';
 import '../../shared/models/home_care_models.dart';
 import '../patient/doctor_profile_screen.dart';
 
@@ -12,18 +13,6 @@ class DoctorProfileTab extends StatelessWidget {
 
   static const Color _dangerBg = Color(0xFFFAF0EC);
   static const Color _dangerText = Color(0xFF996052);
-
-  String _initials(String name) {
-    final parts = name
-        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'DR';
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
-  }
 
   Future<void> _openEditDoctorSheet(
       BuildContext context,
@@ -320,67 +309,11 @@ class DoctorProfileTab extends StatelessWidget {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Avatar + photo upload button
-                        SizedBox(
-                          width: 68,
-                          height: 68,
-                          child: Stack(
-                            children: [
-                              Container(
-                                width: 64,
-                                height: 64,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.softTint,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: AppColors.primary,
-                                    width: 1.6,
-                                  ),
-                                ),
-                                child: Text(
-                                  _initials(doctor.name),
-                                  style: textTheme.headlineSmall?.copyWith(
-                                    color: AppColors.primary,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                right: 0,
-                                bottom: 0,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(999),
-                                  onTap: () {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Doctor headshot upload (up to 2 MB) will connect to storage when backend/media is wired.',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  child: Container(
-                                    width: 24,
-                                    height: 24,
-                                    decoration: BoxDecoration(
-                                      color: AppColors.primary,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white,
-                                        width: 2,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.add_rounded,
-                                      color: Colors.white,
-                                      size: 14,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                        ProfilePhotoAvatar(
+                          name: doctor.name,
+                          photoUrl: doctor.photoUrl,
+                          radius: 34,
+                          editable: true,
                         ),
                         const SizedBox(width: 14),
                         Expanded(
@@ -829,8 +762,7 @@ class _EditDoctorProfileSheetState extends State<_EditDoctorProfileSheet> {
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.person_outline_rounded),
                   ),
-                  validator: (v) =>
-                  (v == null || v.trim().length < 3)
+                  validator: (v) => (v == null || v.trim().length < 3)
                       ? 'Enter your full name.'
                       : null,
                 ),
@@ -844,8 +776,7 @@ class _EditDoctorProfileSheetState extends State<_EditDoctorProfileSheet> {
                     hintText: 'e.g. Senior Consultant Cardiologist',
                     prefixIcon: Icon(Icons.badge_outlined),
                   ),
-                  validator: (v) =>
-                  (v == null || v.trim().length < 3)
+                  validator: (v) => (v == null || v.trim().length < 3)
                       ? 'Enter your clinical title.'
                       : null,
                 ),
@@ -859,8 +790,7 @@ class _EditDoctorProfileSheetState extends State<_EditDoctorProfileSheet> {
                     hintText: 'e.g. MBBS, FCPS (Cardiology)',
                     prefixIcon: Icon(Icons.school_outlined),
                   ),
-                  validator: (v) =>
-                  (v == null || v.trim().length < 3)
+                  validator: (v) => (v == null || v.trim().length < 3)
                       ? 'Enter your qualifications.'
                       : null,
                 ),
@@ -1066,8 +996,7 @@ class _DoctorPasswordDialogState extends State<_DoctorPasswordDialog> {
                 hintText: 'Current password',
                 prefixIcon: Icon(Icons.lock_outline_rounded),
               ),
-              validator: (v) =>
-              (v == null || v.trim().length < 8)
+              validator: (v) => (v == null || v.trim().length < 8)
                   ? 'Enter your current password.'
                   : null,
             ),
@@ -1079,8 +1008,7 @@ class _DoctorPasswordDialogState extends State<_DoctorPasswordDialog> {
                 hintText: 'New password (min 8 chars)',
                 prefixIcon: Icon(Icons.lock_outline_rounded),
               ),
-              validator: (v) =>
-              (v == null || v.trim().length < 8)
+              validator: (v) => (v == null || v.trim().length < 8)
                   ? 'Min 8 characters.'
                   : null,
             ),

@@ -238,6 +238,24 @@ class HomeCareApi {
     final res = await client.get('/me');
     return res as JsonMap;
   }
+  Future<JsonMap> uploadProfilePhoto({
+    required String fileName,
+    required List<int> bytes,
+  }) async {
+    final res = await client.uploadBytes(
+      '/me/photo',
+      fieldName: 'file',
+      fileName: fileName,
+      bytes: bytes,
+      fields: const {},
+    );
+    return res as JsonMap;
+  }
+
+  Future<JsonMap> removeProfilePhoto() async {
+    final res = await client.delete('/me/photo');
+    return res as JsonMap;
+  }
 
   Future<PatientProfile> updatePatientProfile({
     String? name,
