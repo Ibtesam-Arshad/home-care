@@ -34,7 +34,7 @@ class _HomeCareAppState extends State<HomeCareApp> {
     return HomeCareScope(
       notifier: _appState,
       child: MaterialApp(
-        title: 'Home Care',
+        title: 'HomeCare',
         debugShowCheckedModeBanner: false,
         theme: buildHomeCareTheme(),
         initialRoute: AppRoutes.splash,
