@@ -78,3 +78,16 @@ kotlin {
 flutter {
     source = "../.."
 }
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    val apkSource = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+    val apkDest = layout.buildDirectory.file("outputs/flutter-apk/HomeCare.apk")
+    doLast {
+        val src = apkSource.get().asFile
+        if (src.exists()) {
+            val dest = apkDest.get().asFile
+            dest.parentFile?.mkdirs()
+            src.copyTo(dest, overwrite = true)
+            println("Saved custom APK: ${dest.absolutePath}")
+        }
+    }
+}
