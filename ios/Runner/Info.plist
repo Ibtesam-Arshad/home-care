@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Home Care Flutter</string>
+	<string>Home Care</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -66,5 +66,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+    	<string>Home Care needs camera access to take profile photos and capture PMDC license or CNIC verification documents.</string>
+    	<key>NSPhotoLibraryUsageDescription</key>
+    	<string>Home Care needs photo library access to select profile photos and upload verification documents.</string>
+    	<key>NSPhotoLibraryAddUsageDescription</key>
+    	<string>Home Care uses photo library access to save captured verification images.</string>
 </dict>
 </plist>
