@@ -26,8 +26,9 @@ class PatientHomeTab extends StatefulWidget {
 class _PatientHomeTabState extends State<PatientHomeTab> {
   final _searchController = TextEditingController();
 
-  String? _loadedReadPrefsKey;
+  String? _loadedPrefsPatientId;
   Set<String> _readNotificationKeys = <String>{};
+  Set<String> _deletedNotificationKeys = <String>{};
 
   static const List<_SpecialtyItem> _specialties = [
     _SpecialtyItem(
@@ -71,8 +72,8 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final patientId = HomeCareScope.of(context).currentPatient?.id;
-    _ensureReadStateLoaded(patientId);
+    final patientId = HomeCareScope.of(context).currentPatient?.id ?? 'guest';
+    _ensurePrefsLoaded(patientId);
   }
 
   @override
@@ -81,38 +82,55 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
     super.dispose();
   }
 
-  // ---- Read/unread notification state persisted per patient ----
+  // ---- Read & deleted notification state persisted per patient ----
 
-  String _prefsKeyForPatient(String? patientId) =>
-      'hc_read_notifications_${patientId ?? 'guest'}';
+  String _readPrefsKey(String patientId) =>
+      'hc_read_notifications_$patientId';
+
+  String _deletedPrefsKey(String patientId) =>
+      'hc_deleted_notifications_$patientId';
 
   String _notificationKey(String message) => message.trim();
 
-  Future<void> _ensureReadStateLoaded(String? patientId) async {
-    final key = _prefsKeyForPatient(patientId);
-    if (_loadedReadPrefsKey == key) return;
-    _loadedReadPrefsKey = key;
+  Future<void> _ensurePrefsLoaded(String patientId) async {
+    if (_loadedPrefsPatientId == patientId) return;
+    _loadedPrefsPatientId = patientId;
 
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getStringList(key) ?? const <String>[];
-    if (!mounted || _loadedReadPrefsKey != key) return;
+    final savedRead =
+        prefs.getStringList(_readPrefsKey(patientId)) ?? const <String>[];
+    final savedDeleted =
+        prefs.getStringList(_deletedPrefsKey(patientId)) ?? const <String>[];
+    if (!mounted || _loadedPrefsPatientId != patientId) return;
+
     setState(() {
-      _readNotificationKeys = saved.toSet();
+      _readNotificationKeys = savedRead.toSet();
+      _deletedNotificationKeys = savedDeleted.toSet();
     });
   }
 
-  Future<void> _persistReadKeys(String? patientId) async {
-    final key = _prefsKeyForPatient(patientId);
+  Future<void> _persistPrefs(String patientId) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(key, _readNotificationKeys.toList());
+    await prefs.setStringList(
+      _readPrefsKey(patientId),
+      _readNotificationKeys.toList(),
+    );
+    await prefs.setStringList(
+      _deletedPrefsKey(patientId),
+      _deletedNotificationKeys.toList(),
+    );
   }
+
+  List<String> _visibleNotifications(List<String> all) => all
+      .where((n) => !_deletedNotificationKeys.contains(_notificationKey(n)))
+      .toList();
 
   bool _isNotificationRead(String message) =>
       _readNotificationKeys.contains(_notificationKey(message));
 
   void _setNotificationRead(
       String message,
-      String? patientId, {
+      String patientId, {
         required bool read,
       }) {
     if (!mounted) return;
@@ -124,12 +142,12 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
         _readNotificationKeys.remove(key);
       }
     });
-    _persistReadKeys(patientId);
+    _persistPrefs(patientId);
   }
 
   void _markAllNotificationsRead(
       List<String> notifications,
-      String? patientId,
+      String patientId,
       ) {
     if (!mounted) return;
     setState(() {
@@ -137,7 +155,32 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
         _readNotificationKeys.add(_notificationKey(item));
       }
     });
-    _persistReadKeys(patientId);
+    _persistPrefs(patientId);
+  }
+
+  void _deleteNotification(String message, String patientId) {
+    if (!mounted) return;
+    final key = _notificationKey(message);
+    setState(() {
+      _deletedNotificationKeys.add(key);
+      _readNotificationKeys.remove(key);
+    });
+    _persistPrefs(patientId);
+  }
+
+  void _clearAllNotifications(
+      List<String> notifications,
+      String patientId,
+      ) {
+    if (!mounted) return;
+    setState(() {
+      for (final item in notifications) {
+        final key = _notificationKey(item);
+        _deletedNotificationKeys.add(key);
+        _readNotificationKeys.remove(key);
+      }
+    });
+    _persistPrefs(patientId);
   }
 
   // ---- All Specialties list (built-in + any extra from backend doctors) ----
@@ -398,7 +441,7 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
   Future<void> _openNotificationDetail(
       BuildContext parentContext,
       String message,
-      String? patientId,
+      String patientId,
       ) async {
     final action = await showDialog<String>(
       context: parentContext,
@@ -450,6 +493,13 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
           ),
           actions: [
             TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('delete'),
+              child: const Text(
+                'Delete',
+                style: TextStyle(color: AppColors.formError),
+              ),
+            ),
+            TextButton(
               onPressed: () => Navigator.of(dialogContext).pop('unread'),
               child: const Text(
                 'Mark as unread',
@@ -470,13 +520,12 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
 
     if (action == 'unread') {
       _setNotificationRead(message, patientId, read: false);
+    } else if (action == 'delete') {
+      _deleteNotification(message, patientId);
     }
   }
 
-  void _openNotificationsSheet(HomeCareState state) {
-    final patientId = state.currentPatient?.id;
-    final notifications = state.notifications;
-
+  void _openNotificationsSheet(HomeCareState state, String patientId) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -488,7 +537,9 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
         return StatefulBuilder(
           builder: (modalContext, setModalState) {
             final textTheme = Theme.of(modalContext).textTheme;
-            final unreadCount = notifications
+            final visibleNotifications =
+            _visibleNotifications(state.notifications);
+            final unreadCount = visibleNotifications
                 .where((n) => !_isNotificationRead(n))
                 .length;
 
@@ -505,7 +556,13 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                     children: [
                       Row(
                         children: [
-                          Text('Notifications', style: textTheme.headlineSmall),
+                          Flexible(
+                            child: Text(
+                              'Notifications',
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.headlineSmall,
+                            ),
+                          ),
                           if (unreadCount > 0) ...[
                             const SizedBox(width: 8),
                             Container(
@@ -535,15 +592,15 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                           ),
                         ],
                       ),
-                      if (notifications.isNotEmpty) ...[
-                        const SizedBox(height: 2),
+                      if (visibleNotifications.isNotEmpty) ...[
+                        Text(
+                          'Tap any notification to read full details.',
+                          style: textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 6),
                         Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            Text(
-                              'Tap any notification to read full details.',
-                              style: textTheme.bodySmall,
-                            ),
-                            const Spacer(),
                             if (unreadCount > 0)
                               TextButton(
                                 style: TextButton.styleFrom(
@@ -555,7 +612,7 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                                 ),
                                 onPressed: () {
                                   _markAllNotificationsRead(
-                                    notifications,
+                                    visibleNotifications,
                                     patientId,
                                   );
                                   setModalState(() {});
@@ -569,30 +626,87 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                                   ),
                                 ),
                               ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: Size.zero,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                              ),
+                              onPressed: () async {
+                                final confirmed = await showDialog<bool>(
+                                  context: sheetContext,
+                                  builder: (confirmContext) => AlertDialog(
+                                    backgroundColor: AppColors.surface,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    title: const Text('Clear all notifications?'),
+                                    content: const Text(
+                                      'This will remove all current notifications from your feed.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.of(confirmContext)
+                                                .pop(false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.formError,
+                                          minimumSize: const Size(0, 40),
+                                        ),
+                                        onPressed: () =>
+                                            Navigator.of(confirmContext)
+                                                .pop(true),
+                                        child: const Text('Clear all'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed == true && sheetContext.mounted) {
+                                  _clearAllNotifications(
+                                    visibleNotifications,
+                                    patientId,
+                                  );
+                                  setModalState(() {});
+                                }
+                              },
+                              child: const Text(
+                                'Clear all',
+                                style: TextStyle(
+                                  color: AppColors.formError,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],
-                      const SizedBox(height: 10),
-                      if (notifications.isEmpty)
+                      const SizedBox(height: 8),
+                      if (visibleNotifications.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 28),
                           child: Text(
                             'No notifications yet.',
+                            textAlign: TextAlign.center,
                             style: textTheme.bodyMedium?.copyWith(
                               color: AppColors.mutedText,
                             ),
-                            textAlign: TextAlign.center,
                           ),
                         )
                       else
                         Flexible(
                           child: ListView.separated(
                             shrinkWrap: true,
-                            itemCount: notifications.length,
+                            itemCount: visibleNotifications.length,
                             separatorBuilder: (_, _) =>
                             const SizedBox(height: 8),
                             itemBuilder: (_, index) {
-                              final item = notifications[index];
+                              final item = visibleNotifications[index];
                               final isRead = _isNotificationRead(item);
 
                               return Material(
@@ -619,7 +733,12 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                                     }
                                   },
                                   child: Container(
-                                    padding: const EdgeInsets.all(12),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      10,
+                                      6,
+                                      10,
+                                    ),
                                     decoration: BoxDecoration(
                                       borderRadius: BorderRadius.circular(12),
                                       border: Border.all(
@@ -631,7 +750,7 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                                     ),
                                     child: Row(
                                       crossAxisAlignment:
-                                      CrossAxisAlignment.start,
+                                      CrossAxisAlignment.center,
                                       children: [
                                         Icon(
                                           isRead
@@ -659,24 +778,34 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(width: 8),
                                         if (!isRead)
                                           Container(
-                                            margin:
-                                            const EdgeInsets.only(top: 4),
+                                            margin: const EdgeInsets.only(
+                                              left: 6,
+                                            ),
                                             width: 8,
                                             height: 8,
                                             decoration: const BoxDecoration(
                                               color: AppColors.accent,
                                               shape: BoxShape.circle,
                                             ),
-                                          )
-                                        else
-                                          const Icon(
-                                            Icons.chevron_right_rounded,
-                                            size: 16,
+                                          ),
+                                        IconButton(
+                                          tooltip: 'Delete notification',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () {
+                                            _deleteNotification(
+                                              item,
+                                              patientId,
+                                            );
+                                            setModalState(() {});
+                                          },
+                                          icon: const Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 18,
                                             color: AppColors.mutedText,
                                           ),
+                                        ),
                                       ],
                                     ),
                                   ),
@@ -701,9 +830,12 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
     final textTheme = Theme.of(context).textTheme;
     final state = HomeCareScope.of(context);
     final patient = state.currentPatient;
+    final patientId = patient?.id ?? 'guest';
     final firstName = patient?.firstName ?? 'Patient';
     final city = state.selectedCity;
-    final unreadCount = state.notifications
+
+    final visibleNotifications = _visibleNotifications(state.notifications);
+    final unreadCount = visibleNotifications
         .where((n) => !_isNotificationRead(n))
         .length;
 
@@ -769,7 +901,8 @@ class _PatientHomeTabState extends State<PatientHomeTab> {
                   children: [
                     IconButton(
                       tooltip: 'Notifications',
-                      onPressed: () => _openNotificationsSheet(state),
+                      onPressed: () =>
+                          _openNotificationsSheet(state, patientId),
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.surface,
                         side: const BorderSide(color: AppColors.border),
