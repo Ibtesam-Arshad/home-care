@@ -34,7 +34,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
           content: const Text(
             'Choose Patient to discover PMDC-verified doctors and book clinic visits for free.\n\n'
                 'Choose Doctor to register your PMDC profile, manage hospital schedules, and accept patient requests.\n\n'
-                'Demo tip: Patient OTP uses 123456 during testing.',
           ),
           actions: [
             TextButton(

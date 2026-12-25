@@ -63,15 +63,6 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
     return '+92 ${_phoneController.text.trim()}';
   }
 
-  void _fillDemoDoctor() {
-    setState(() {
-      _isCreateAccount = false;
-      _emailController.text = 'ahmed.raza@homecare.pk';
-      _passwordController.text = 'HomeCare123';
-      _apiError = null;
-    });
-  }
-
   Future<void> _submit() async {
     if (_isLoading) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -305,7 +296,7 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     controller: _nameController,
                     textCapitalization: TextCapitalization.words,
                     decoration: const InputDecoration(
-                      hintText: 'Dr. Ayesha Malik',
+                      hintText: 'Enter your full name',
                       prefixIcon: Icon(Icons.person_outline_rounded),
                     ),
                     validator: (value) {
@@ -324,7 +315,7 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     controller: _pmdcController,
                     textCapitalization: TextCapitalization.characters,
                     decoration: const InputDecoration(
-                      hintText: 'PMDC-54120-P',
+                      hintText: 'Enter your PMDC number',
                       prefixIcon: Icon(Icons.verified_user_outlined),
                     ),
                     validator: (value) {
@@ -363,7 +354,7 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
-                      hintText: '300 4112233',
+                      hintText: '3XX XXXXXXX',
                       prefixText: '+92 ',
                       prefixStyle: TextStyle(
                         color: AppColors.ink,
@@ -429,7 +420,7 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
                   decoration: const InputDecoration(
-                    hintText: 'ahmed.raza@homecare.pk',
+                    hintText: 'Enter your email address',
                     prefixIcon: Icon(Icons.email_outlined),
                   ),
                   validator: (value) {
@@ -495,49 +486,6 @@ class _DoctorAuthScreenState extends State<DoctorAuthScreen> {
                     ],
                   ),
                 ),
-
-                if (!_isCreateAccount) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.softTint,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.verified_outlined,
-                          size: 18,
-                          color: AppColors.primary,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Seeded doctor: ahmed.raza@homecare.pk / HomeCare123',
-                            style: textTheme.bodySmall?.copyWith(
-                              color: AppColors.ink,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _fillDemoDoctor,
-                          child: const Text(
-                            'Fill',
-                            style: TextStyle(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
